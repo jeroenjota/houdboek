@@ -1,33 +1,24 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, onMounted, provide, reactive, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import {
-  ArrowDownLeft,
-  ArrowDownRight,
-  ArrowLeft,
   ArrowRight,
   ArrowUpRight,
   Bell,
   BookOpen,
   Check,
-  CheckCheck,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   CircleHelp,
-  Clock3,
   Download,
-  FileCheck2,
   FilePlus2,
   FileText,
-  Filter,
   Landmark,
   LayoutDashboard,
   Mail,
   Menu,
   MoreHorizontal,
-  Pencil,
   Plus,
-  Search,
   Settings,
   Sparkles,
   UsersRound,
@@ -35,8 +26,42 @@ import {
   X,
 } from "@lucide/vue";
 
-const activePage = ref("Overzicht");
+const route = useRoute();
+const router = useRouter();
+const activePage = computed(() => route.meta.label ?? "Overzicht");
+const navigate = (label) => {
+  const paths = {
+    Overzicht: "/overzicht",
+    Facturen: "/facturen",
+    Bank: "/bank",
+    Transacties: "/transacties",
+    Grootboekrekeningen: "/grootboekrekeningen",
+    Externen: "/klanten",
+    Rapportages: "/rapportages",
+    Instellingen: "/instellingen",
+    "Hulp & support": "/hulp-support",
+  };
+  if (paths[label]) router.push(paths[label]);
+};
 const mobileMenuOpen = ref(false);
+const companyDetails = ref({
+  bedrijfsnaam: "",
+  contactpersoon: "",
+  iban: "",
+  kvk_nummer: "",
+  btw_nummer: "",
+  telefoon: "",
+  emailadres: "",
+  website: "",
+  straat: "",
+  huisnummer: "",
+  postcode: "",
+  plaats: "",
+  land: "Nederland",
+  bedrijfslogo: null,
+});
+const companyDetailsLoading = ref(true);
+const companyDetailsLoadError = ref("");
 const query = ref("");
 const showInvoiceModal = ref(false);
 const editingInvoiceNumber = ref("");
@@ -46,23 +71,23 @@ const journalQuery = ref("");
 const journalFormError = ref("");
 const journalMode = ref("single");
 const editingBookNumber = ref("");
-const externalForm = ref({ name: "", type: "customer", email: "" });
+const externalForm = ref({ name: "", type: "customer", contact: "", email: "" });
 const externalFormError = ref("");
 const journalForm = ref({
   date: new Date().toISOString().slice(0, 10),
   bookNumber: "",
   description: "",
   reference: "",
-  debitAccount: "4500",
-  creditAccount: "1000",
+  debitAccount: "",
+  creditAccount: "",
   amount: "",
   vatRate: "21",
   amountIncludesVat: true,
   debitExternalId: "",
   creditExternalId: "",
   lines: [
-    { account: "4000", debit: "", credit: "" },
-    { account: "1000", debit: "", credit: "" },
+    { account: "", debit: "", credit: "" },
+    { account: "", debit: "", credit: "" },
   ],
 });
 const emailInvoice = ref(null);
@@ -77,10 +102,12 @@ const invoiceForm = ref({
   customerId: "",
   email: "",
   date: new Date().toISOString().slice(0, 10),
-  lines: [{ description: "", account: "4000", amount: "", vatRate: "21" }],
+  lines: [{ description: "", account: "", amount: "", vatRate: "21" }],
 });
 const customers = computed(() =>
-  thirdParties.value.filter((party) => party.type === "customer"),
+  externen.value.filter(
+    (party) => party.type === "customer" || party.type === "both",
+  ),
 );
 const invoiceLinesWithTax = computed(() =>
   invoiceForm.value.lines.map((line) => {
@@ -107,500 +134,34 @@ const todayLabel = new Intl.DateTimeFormat("nl-NL", {
 })
   .format(new Date())
   .toLocaleUpperCase("nl-NL");
+const companyInitials = computed(() => {
+  const initials = companyDetails.value.bedrijfsnaam
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join("")
+    .toUpperCase();
+  return initials || "HB";
+});
 
-const invoices = ref([
-  {
-    number: "2026-024",
-    customer: "Studio Noord",
-    customerId: "ext-studio-noord",
-    email: "finance@studionoord.nl",
-    initials: "SN",
-    color: "violet",
-    description: "Branding & strategie",
-    dateIso: "2026-12-12",
-    date: "12 dec 2026",
-    due: "26 dec 2026",
-    lines: [
-      {
-        description: "Branding & strategie",
-        account: "4000",
-        netAmount: 2000,
-        vatRate: 21,
-        vatAmount: 420,
-        total: 2420,
-      },
-    ],
-    amount: 2420,
-    status: "Openstaand",
-  },
-  {
-    number: "2026-023",
-    customer: "Makers Collective",
-    customerId: "ext-makers-collective",
-    email: "boekhouding@makers.nl",
-    initials: "MC",
-    color: "amber",
-    description: "Webdesign — fase 2",
-    dateIso: "2026-12-10",
-    date: "10 dec 2026",
-    due: "24 dec 2026",
-    lines: [
-      {
-        description: "Webdesign — fase 2",
-        account: "4000",
-        netAmount: 1500,
-        vatRate: 21,
-        vatAmount: 315,
-        total: 1815,
-      },
-    ],
-    amount: 1815,
-    status: "Verzonden",
-  },
-  {
-    number: "2026-022",
-    customer: "Haven & Co.",
-    customerId: "ext-haven",
-    email: "info@havenenco.nl",
-    initials: "HC",
-    color: "blue",
-    description: "Consultancy november",
-    dateIso: "2026-12-08",
-    date: "8 dec 2026",
-    due: "22 dec 2026",
-    lines: [
-      {
-        description: "Consultancy november",
-        account: "4200",
-        netAmount: 800,
-        vatRate: 21,
-        vatAmount: 168,
-        total: 968,
-      },
-    ],
-    amount: 968,
-    status: "Betaald",
-  },
-  {
-    number: "2026-021",
-    customer: "De Groene Kamer",
-    customerId: "ext-groene-kamer",
-    email: "hallo@degroenekamer.nl",
-    initials: "GK",
-    color: "green",
-    description: "Content en fotografie",
-    dateIso: "2026-12-05",
-    date: "5 dec 2026",
-    due: "19 dec 2026",
-    lines: [
-      {
-        description: "Content en fotografie",
-        account: "4000",
-        netAmount: 1200,
-        vatRate: 21,
-        vatAmount: 252,
-        total: 1452,
-      },
-    ],
-    amount: 1452,
-    status: "Betaald",
-  },
-  {
-    number: "2026-020",
-    customer: "Studio Noord",
-    customerId: "ext-studio-noord",
-    email: "finance@studionoord.nl",
-    initials: "SN",
-    color: "violet",
-    description: "Branding — aanbetaling",
-    dateIso: "2026-12-01",
-    date: "1 dec 2026",
-    due: "15 dec 2026",
-    lines: [
-      {
-        description: "Branding — aanbetaling",
-        account: "4000",
-        netAmount: 1000,
-        vatRate: 21,
-        vatAmount: 210,
-        total: 1210,
-      },
-    ],
-    amount: 1210,
-    status: "Te laat",
-  },
-]);
+const invoices = ref([]);
+const transactions = ref([]);
 
-const transactions = ref([
-  {
-    title: "Adobe Creative Cloud",
-    detail: "Software · 11 dec",
-    amount: -59.99,
-    icon: "A",
-    color: "rose",
-  },
-  {
-    title: "Betaling Studio Noord",
-    detail: "Factuur 2026-019 · 10 dec",
-    amount: 1815,
-    icon: "SN",
-    color: "violet",
-  },
-  {
-    title: "NS Zakelijk",
-    detail: "Reiskosten · 9 dec",
-    amount: -42.8,
-    icon: "N",
-    color: "blue",
-  },
-]);
-
-const ledgerAccounts = [
-  { code: "1000", name: "Bank", group: "Balans" },
-  {
-    code: "1300",
-    name: "Debiteuren",
-    group: "Balans",
-    externalType: "customer",
-    externalRequired: true,
-  },
-  {
-    code: "1400",
-    name: "Crediteuren",
-    group: "Balans",
-    externalType: "supplier",
-    externalRequired: true,
-  },
-  { code: "1600", name: "Btw te vorderen", group: "Balans" },
-  { code: "1700", name: "Btw af te dragen", group: "Balans" },
-  { code: "2000", name: "Eigen vermogen", group: "Balans" },
-  {
-    code: "4000",
-    name: "Omzet diensten",
-    group: "Winst & verlies",
-    vatDirection: "output",
-  },
-  {
-    code: "4100",
-    name: "Omzet producten",
-    group: "Winst & verlies",
-    vatDirection: "output",
-  },
-  {
-    code: "4200",
-    name: "Omzet advies",
-    group: "Winst & verlies",
-    vatDirection: "output",
-  },
-  {
-    code: "4300",
-    name: "Reiskosten vergoeding",
-    group: "Winst & verlies",
-    vatDirection: "output",
-  },
-
-  {
-    code: "4500",
-    name: "Kantoorkosten",
-    group: "Winst & verlies",
-    vatDirection: "input",
-  },
-  {
-    code: "4600",
-    name: "Autokosten",
-    group: "Winst & verlies",
-    vatDirection: "input",
-  },
-  {
-    code: "4700",
-    name: "Diverse kosten",
-    group: "Winst & verlies",
-    vatDirection: "input",
-  },
-];
-const salesAccounts = ledgerAccounts.filter(
-  (account) => account.vatDirection === "output",
+const ledgerAccounts = reactive([]);
+const salesAccounts = computed(() =>
+  ledgerAccounts.filter((account) => account.vatDirection === "output"),
 );
-const thirdParties = ref([
-  {
-    id: "ext-studio-noord",
-    name: "Studio Noord",
-    type: "customer",
-    email: "finance@studionoord.nl",
-  },
-  {
-    id: "ext-makers-collective",
-    name: "Makers Collective",
-    type: "customer",
-    email: "boekhouding@makers.nl",
-  },
-  {
-    id: "ext-haven",
-    name: "Haven & Co.",
-    type: "customer",
-    email: "info@havenenco.nl",
-  },
-  {
-    id: "ext-groene-kamer",
-    name: "De Groene Kamer",
-    type: "customer",
-    email: "hallo@degroenekamer.nl",
-  },
-  {
-    id: "ext-adobe",
-    name: "Adobe",
-    type: "supplier",
-    email: "facturen@adobe.com",
-  },
-  {
-    id: "ext-ns",
-    name: "NS Zakelijk",
-    type: "supplier",
-    email: "facturen@ns.nl",
-  },
-]);
-const ledgerEntries = ref([
-  {
-    number: "VF-2026-024",
-    date: "2026-12-12",
-    description: "Verkoopfactuur 2026-024 — Studio Noord",
-    reference: "2026-024",
-    vatRate: 21,
-    amountIncludesVat: false,
-    entryMode: "invoice",
-    invoiceNumber: "2026-024",
-    lines: [
-      {
-        account: "1300",
-        debit: 2420,
-        credit: 0,
-        externalId: "ext-studio-noord",
-        description: "Verkoopfactuur 2026-024",
-      },
-      {
-        account: "4000",
-        debit: 0,
-        credit: 2000,
-        description: "Branding & strategie",
-      },
-      {
-        account: "1700",
-        debit: 0,
-        credit: 420,
-        description: "Btw verkoopfactuur 2026-024",
-      },
-    ],
-  },
-  {
-    number: "BK-2026-009",
-    date: "2026-12-09",
-    description: "Betaling factuur 2026-021 — De Groene Kamer",
-    reference: "2026-021",
-    vatRate: 0,
-    amountIncludesVat: true,
-    lines: [
-      { account: "1000", debit: 1452, credit: 0 },
-      {
-        account: "1300",
-        debit: 0,
-        credit: 1452,
-        externalId: "ext-groene-kamer",
-      },
-    ],
-  },
-  {
-    number: "BK-2026-008",
-    date: "2026-12-10",
-    description: "Betaling factuur 2026-022 — Haven & Co.",
-    reference: "2026-022",
-    vatRate: 0,
-    amountIncludesVat: true,
-    lines: [
-      { account: "1000", debit: 968, credit: 0 },
-      { account: "1300", debit: 0, credit: 968, externalId: "ext-haven" },
-    ],
-  },
-  {
-    number: "VF-2026-022",
-    date: "2026-12-08",
-    description: "Verkoopfactuur 2026-022 — Haven & Co.",
-    reference: "2026-022",
-    vatRate: 21,
-    amountIncludesVat: false,
-    entryMode: "invoice",
-    invoiceNumber: "2026-022",
-    lines: [
-      {
-        account: "1300",
-        debit: 968,
-        credit: 0,
-        externalId: "ext-haven",
-        description: "Verkoopfactuur 2026-022",
-      },
-      {
-        account: "4200",
-        debit: 0,
-        credit: 800,
-        description: "Consultancy november",
-      },
-      {
-        account: "1700",
-        debit: 0,
-        credit: 168,
-        description: "Btw verkoopfactuur 2026-022",
-      },
-    ],
-  },
-  {
-    number: "VF-2026-021",
-    date: "2026-12-05",
-    description: "Verkoopfactuur 2026-021 — De Groene Kamer",
-    reference: "2026-021",
-    vatRate: 21,
-    amountIncludesVat: false,
-    entryMode: "invoice",
-    invoiceNumber: "2026-021",
-    lines: [
-      {
-        account: "1300",
-        debit: 1452,
-        credit: 0,
-        externalId: "ext-groene-kamer",
-        description: "Verkoopfactuur 2026-021",
-      },
-      {
-        account: "4000",
-        debit: 0,
-        credit: 1200,
-        description: "Content en fotografie",
-      },
-      {
-        account: "1700",
-        debit: 0,
-        credit: 252,
-        description: "Btw verkoopfactuur 2026-021",
-      },
-    ],
-  },
-  {
-    number: "VF-2026-020",
-    date: "2026-12-01",
-    description: "Verkoopfactuur 2026-020 — Studio Noord",
-    reference: "2026-020",
-    vatRate: 21,
-    amountIncludesVat: false,
-    entryMode: "invoice",
-    invoiceNumber: "2026-020",
-    lines: [
-      {
-        account: "1300",
-        debit: 1210,
-        credit: 0,
-        externalId: "ext-studio-noord",
-        description: "Verkoopfactuur 2026-020",
-      },
-      {
-        account: "4000",
-        debit: 0,
-        credit: 1000,
-        description: "Branding — aanbetaling",
-      },
-      {
-        account: "1700",
-        debit: 0,
-        credit: 210,
-        description: "Btw verkoopfactuur 2026-020",
-      },
-    ],
-  },
-  {
-    number: "BK-2026-005",
-    date: "2026-12-10",
-    description: "Betaling factuur 2026-019 — Studio Noord",
-    reference: "2026-019",
-    vatRate: 0,
-    amountIncludesVat: true,
-    lines: [
-      { account: "1000", debit: 1815, credit: 0 },
-      {
-        account: "1300",
-        debit: 0,
-        credit: 1815,
-        externalId: "ext-studio-noord",
-      },
-    ],
-  },
-  {
-    number: "BK-2026-004",
-    date: "2026-12-11",
-    description: "Adobe Creative Cloud",
-    reference: "CC-1126",
-    vatRate: 21,
-    amountIncludesVat: true,
-    lines: [
-      { account: "4500", debit: 49.58, credit: 0 },
-      { account: "1600", debit: 10.41, credit: 0 },
-      { account: "1400", debit: 0, credit: 59.99, externalId: "ext-adobe" },
-    ],
-  },
-  {
-    number: "VF-2026-023",
-    date: "2026-12-10",
-    description: "Factuur 2026-023 — Makers Collective",
-    reference: "2026-023",
-    vatRate: 21,
-    amountIncludesVat: true,
-    entryMode: "invoice",
-    invoiceNumber: "2026-023",
-    lines: [
-      {
-        account: "1300",
-        debit: 1815,
-        credit: 0,
-        externalId: "ext-makers-collective",
-      },
-      { account: "4000", debit: 0, credit: 1500 },
-      { account: "1700", debit: 0, credit: 315 },
-    ],
-  },
-  {
-    number: "BK-2026-002",
-    date: "2026-12-08",
-    description: "Factuur 2026-019 — Studio Noord",
-    reference: "2026-019",
-    vatRate: 21,
-    amountIncludesVat: true,
-    lines: [
-      {
-        account: "1300",
-        debit: 1815,
-        credit: 0,
-        externalId: "ext-studio-noord",
-      },
-      { account: "4000", debit: 0, credit: 1500 },
-      { account: "1700", debit: 0, credit: 315 },
-    ],
-  },
-  {
-    number: "BK-2026-001",
-    date: "2026-01-01",
-    description: "Beginbalans",
-    reference: "Opening",
-    vatRate: 0,
-    amountIncludesVat: true,
-    lines: [
-      { account: "1000", debit: 5000, credit: 0 },
-      { account: "2000", debit: 0, credit: 5000 },
-    ],
-  },
-]);
+const externen = ref([]);
+const ledgerEntries = ref([]);
 
 const navItems = [
   { label: "Overzicht", icon: LayoutDashboard },
-  { label: "Facturen", icon: FileText, count: "3" },
+  { label: "Facturen", icon: FileText },
   { label: "Bank", icon: Landmark },
   { label: "Transacties", icon: BookOpen },
-  { label: "Klanten", icon: UsersRound },
+  { label: "Grootboekrekeningen", icon: BookOpen },
+  { label: "Externen", icon: UsersRound },
   { label: "Rapportages", icon: ArrowUpRight },
 ];
 const money = (value) =>
@@ -618,10 +179,14 @@ const accountForCode = (code) =>
   ledgerAccounts.find((account) => account.code === code);
 const externalsForAccount = (code) => {
   const type = accountForCode(code)?.externalType;
-  return type ? thirdParties.value.filter((party) => party.type === type) : [];
+  return type
+    ? externen.value.filter(
+        (party) => party.type === type || party.type === "both",
+      )
+    : [];
 };
 const partyName = (id) =>
-  thirdParties.value.find((party) => party.id === id)?.name ?? "";
+  externen.value.find((party) => party.id === id)?.name ?? "";
 const filteredInvoices = computed(() => {
   const search = query.value.trim().toLowerCase();
   return invoices.value.filter((invoice) =>
@@ -703,46 +268,58 @@ const accountTotals = computed(() =>
   }),
 );
 const customerCount = computed(
-  () => thirdParties.value.filter((party) => party.type === "customer").length,
+  () =>
+    externen.value.filter(
+      (party) => party.type === "customer" || party.type === "both",
+    ).length,
 );
 const supplierCount = computed(
-  () => thirdParties.value.filter((party) => party.type === "supplier").length,
+  () =>
+    externen.value.filter(
+      (party) => party.type === "supplier" || party.type === "both",
+    ).length,
 );
 const externalBalances = computed(() =>
-  thirdParties.value.map((party) => {
-    const accountCode = party.type === "customer" ? "1300" : "1400";
-    const totals = ledgerEntries.value.reduce(
-      (sum, entry) => {
-        for (const line of entry.lines) {
-          if (line.account === accountCode && line.externalId === party.id) {
-            sum.debit += line.debit;
-            sum.credit += line.credit;
-            sum.entries += 1;
+  externen.value.flatMap((party) => {
+    const accountCodes =
+      party.type === "both"
+        ? ["1300", "1400"]
+        : [party.type === "customer" ? "1300" : "1400"];
+    return accountCodes.map((accountCode) => {
+      const isCustomerAccount = accountCode === "1300";
+      const totals = ledgerEntries.value.reduce(
+        (sum, entry) => {
+          for (const line of entry.lines) {
+            if (line.account === accountCode && line.externalId === party.id) {
+              sum.debit += line.debit;
+              sum.credit += line.credit;
+              sum.entries += 1;
+            }
           }
-        }
-        return sum;
-      },
-      { debit: 0, credit: 0, entries: 0 },
-    );
-    return {
-      ...party,
-      accountCode,
-      balance:
-        party.type === "customer"
+          return sum;
+        },
+        { debit: 0, credit: 0, entries: 0 },
+      );
+      return {
+        ...party,
+        key: `${party.id}-${accountCode}`,
+        accountCode,
+        balance: isCustomerAccount
           ? totals.debit - totals.credit
           : totals.credit - totals.debit,
-      hasEntries: totals.entries > 0,
-    };
+        hasEntries: totals.entries > 0,
+      };
+    });
   }),
 );
 const debtorOpenTotal = computed(() =>
   externalBalances.value
-    .filter((party) => party.type === "customer")
+    .filter((party) => party.accountCode === "1300")
     .reduce((sum, party) => sum + Math.max(party.balance, 0), 0),
 );
 const creditorOpenTotal = computed(() =>
   externalBalances.value
-    .filter((party) => party.type === "supplier")
+    .filter((party) => party.accountCode === "1400")
     .reduce((sum, party) => sum + Math.max(party.balance, 0), 0),
 );
 const filteredLedgerRows = computed(() => {
@@ -819,7 +396,7 @@ function markPaid(invoice) {
 function addInvoiceLine() {
   invoiceForm.value.lines.push({
     description: "",
-    account: salesAccounts[0]?.code ?? "",
+    account: salesAccounts.value[0]?.code ?? "",
     amount: "",
     vatRate: "21",
   });
@@ -866,7 +443,7 @@ function resetInvoiceForm() {
     lines: [
       {
         description: "",
-        account: salesAccounts[0]?.code ?? "",
+        account: salesAccounts.value[0]?.code ?? "",
         amount: "",
         vatRate: "21",
       },
@@ -885,7 +462,7 @@ function nextInvoiceNumber() {
   return `${year}-${String(latest + 1).padStart(3, "0")}`;
 }
 
-function addInvoice() {
+async function addInvoice() {
   const customer = customers.value.find(
     (party) => party.id === invoiceForm.value.customerId,
   );
@@ -1032,6 +609,33 @@ function addInvoice() {
   } else {
     invoices.value.unshift(invoiceRecord);
     ledgerEntries.value.unshift(postingRecord);
+    if (Number.isInteger(Number(customer.id))) {
+      try {
+        await apiRequest("/facturen", {
+          method: "POST",
+          body: JSON.stringify({
+            factuurnummer: number,
+            klant_id: Number(customer.id),
+            ontvanger_email: invoiceForm.value.email.trim(),
+            factuurdatum: invoiceForm.value.date,
+            vervaldatum: dueDateIso,
+            status: "draft",
+            subtotaal: invoiceNetTotal.value,
+            btw_totaal: invoiceVatTotal.value,
+            totaal: invoiceGrossTotal.value,
+            regels: items.map((line) => ({
+              omschrijving: line.description,
+              rekeningcode: line.account,
+              netto_bedrag: line.netAmount,
+              btw_percentage: line.vatRate,
+              btw_bedrag: line.vatAmount,
+            })),
+          }),
+        });
+      } catch (error) {
+        console.warn("Factuur kon niet in de database worden opgeslagen:", error.message);
+      }
+    }
   }
   showInvoiceModal.value = false;
   const wasEditing = Boolean(editingInvoice);
@@ -1043,10 +647,10 @@ function addInvoice() {
   );
 }
 
-function addExternal() {
+async function addExternal() {
   const name = externalForm.value.name.trim();
   if (!name) return;
-  const alreadyExists = thirdParties.value.some(
+  const alreadyExists = externen.value.some(
     (party) =>
       party.type === externalForm.value.type &&
       party.name.toLowerCase() === name.toLowerCase(),
@@ -1055,14 +659,34 @@ function addExternal() {
     externalFormError.value = "Deze klant of leverancier staat al in de lijst.";
     return;
   }
-  thirdParties.value.push({
-    id: `ext-${Date.now()}-${thirdParties.value.length + 1}`,
+  const localParty = {
+    id: `ext-${Date.now()}-${externen.value.length + 1}`,
     name,
     type: externalForm.value.type,
+    contact: externalForm.value.contact.trim(),
     email: externalForm.value.email.trim(),
-  });
+  };
+  try {
+    const saved = await apiRequest("/externen", {
+      method: "POST",
+      body: JSON.stringify({
+        naam: name,
+        relatietype: {
+          customer: "klant",
+          supplier: "leverancier",
+          both: "beide",
+        }[externalForm.value.type],
+        contactpersoon: externalForm.value.contact.trim(),
+        emailadres: externalForm.value.email.trim(),
+      }),
+    });
+    localParty.id = saved.id;
+  } catch (error) {
+    console.warn("Externe kon niet worden opgeslagen:", error.message);
+  }
+  externen.value.push(localParty);
   showExternalModal.value = false;
-  externalForm.value = { name: "", type: "customer", email: "" };
+  externalForm.value = { name: "", type: "customer", contact: "", email: "" };
   externalFormError.value = "";
   notify(
     "Externe toegevoegd. Je kunt deze nu koppelen aan grootboekboekingen.",
@@ -1070,7 +694,7 @@ function addExternal() {
 }
 
 function addJournalLine() {
-  journalForm.value.lines.push({ account: "1000", debit: "", credit: "" });
+  journalForm.value.lines.push({ account: "", debit: "", credit: "" });
 }
 
 function removeJournalLine(index) {
@@ -1115,8 +739,8 @@ function editJournalEntry(bookNumber) {
     bookNumber: entry.number,
     description: entry.description,
     reference: entry.reference === "—" ? "" : entry.reference,
-    debitAccount: entry.debitAccount ?? "4500",
-    creditAccount: entry.creditAccount ?? "1000",
+    debitAccount: entry.debitAccount ?? "",
+    creditAccount: entry.creditAccount ?? "",
     amount:
       entry.enteredAmount === undefined ? "" : String(entry.enteredAmount),
     vatRate: String(entry.vatRate ?? 0),
@@ -1142,22 +766,22 @@ function resetJournalForm() {
     bookNumber: "",
     description: "",
     reference: "",
-    debitAccount: "4500",
-    creditAccount: "1000",
+    debitAccount: "",
+    creditAccount: "",
     amount: "",
     vatRate: "21",
     amountIncludesVat: true,
     debitExternalId: "",
     creditExternalId: "",
     lines: [
-      { account: "4000", debit: "", credit: "" },
-      { account: "1000", debit: "", credit: "" },
+      { account: "", debit: "", credit: "" },
+      { account: "", debit: "", credit: "" },
     ],
   };
   journalFormError.value = "";
 }
 
-function addJournalEntry() {
+async function addJournalEntry() {
   const bookNumber = journalForm.value.bookNumber.trim();
   const editingIndex = editingBookNumber.value
     ? ledgerEntries.value.findIndex(
@@ -1337,6 +961,29 @@ function addJournalEntry() {
     ledgerEntries.value.splice(editingIndex, 1, updatedEntry);
   } else {
     ledgerEntries.value.unshift(updatedEntry);
+    try {
+      await apiRequest("/journaalposten", {
+        method: "POST",
+        body: JSON.stringify({
+          boekdatum: updatedEntry.date,
+          boeknummer: updatedEntry.number,
+          omschrijving: updatedEntry.description,
+          regels: updatedEntry.lines.map((line) => ({
+            rekeningcode: line.account,
+            externe_id: Number.isInteger(Number(line.externalId))
+              ? Number(line.externalId)
+              : null,
+            omschrijving: line.description || "",
+            debet_bedrag: line.debit,
+            credit_bedrag: line.credit,
+            btw_percentage: line.vatRate ?? null,
+          })),
+        }),
+      });
+    } catch (error) {
+      console.warn("Boeking kon niet in de database worden opgeslagen:", error.message);
+      journalFormError.value = error.message;
+    }
   }
   showJournalModal.value = false;
   resetJournalForm();
@@ -1396,17 +1043,275 @@ function downloadReport() {
   URL.revokeObjectURL(link.href);
   notify("Je factuuroverzicht is gedownload.");
 }
+
+async function apiRequest(path, options = {}) {
+  const response = await fetch(`/api${path}`, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.fout || "API-verzoek mislukt.");
+  return body;
+}
+
+function mapLedgerAccount(account) {
+  const name = account.naam.toUpperCase();
+  const externalType =
+    account.rekeningcode === "DEBA"
+      ? "customer"
+      : account.rekeningcode === "CRED"
+        ? "supplier"
+        : undefined;
+  return {
+    id: account.id,
+    code: account.rekeningcode,
+    name: account.naam,
+    category: account.categorie,
+    normalSide: account.normale_zijde,
+    group: account.categorie === "BALANS" ? "Balans" : "Winst & verlies",
+    externalType,
+    externalRequired: Boolean(account.externe_verplicht),
+    vatDirection: name.includes("OPBRENGST") || name.includes("OMZET")
+      ? "output"
+      : account.categorie === "W&V"
+        ? "input"
+        : undefined,
+  };
+}
+
+async function updateLedgerAccount(account) {
+  const saved = await apiRequest(`/grootboekrekeningen/${account.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      rekeningcode: account.code,
+      naam: account.name,
+      categorie: account.category,
+      normale_zijde: account.normalSide,
+      externe_verplicht: account.externalRequired,
+    }),
+  });
+  const index = ledgerAccounts.findIndex((item) => item.id === saved.id);
+  if (index < 0) throw new Error("Grootboekrekening niet meer beschikbaar.");
+  ledgerAccounts.splice(index, 1, mapLedgerAccount(saved));
+  notify("Grootboekrekening bijgewerkt.");
+}
+
+async function updateCompanyDetails(details) {
+  const saved = await apiRequest("/bedrijfsgegevens", {
+    method: "PUT",
+    body: JSON.stringify(details),
+  });
+  companyDetails.value = saved;
+  notify("Bedrijfsgegevens opgeslagen.");
+  return saved;
+}
+
+onMounted(async () => {
+  try {
+    const data = await apiRequest("/startgegevens");
+
+    if (data.grootboekrekeningen?.length) {
+      ledgerAccounts.splice(
+        0,
+        ledgerAccounts.length,
+        ...data.grootboekrekeningen.map(mapLedgerAccount),
+      );
+    }
+
+    if (data.externen?.length) {
+      externen.value = data.externen.map((party) => ({
+        id: party.id,
+        name: party.naam,
+        type: {
+          klant: "customer",
+          leverancier: "supplier",
+          beide: "both",
+        }[party.relatietype] || "customer",
+        contact: party.contactpersoon || "",
+        email: party.emailadres || "",
+      }));
+    }
+
+    if (data.facturen?.length) {
+      const statusMap = {
+        draft: "Concept",
+        sent: "Verzonden",
+        paid: "Betaald",
+        overdue: "Te laat",
+        cancelled: "Concept",
+      };
+      const linesByInvoice = new Map();
+      for (const line of data.factuurregels || []) {
+        const lines = linesByInvoice.get(line.factuur_id) || [];
+        lines.push({
+          description: line.omschrijving,
+          account: line.rekeningcode,
+          netAmount: line.netto_bedrag,
+          vatRate: line.btw_percentage,
+          vatAmount: line.btw_bedrag,
+          total: Number(line.netto_bedrag) + Number(line.btw_bedrag),
+        });
+        linesByInvoice.set(line.factuur_id, lines);
+      }
+      invoices.value = data.facturen.map((invoice) => ({
+        number: invoice.factuurnummer,
+        customer: invoice.klant_naam,
+        customerId: invoice.klant_id,
+        email: invoice.ontvanger_email || "",
+        initials: invoice.klant_naam
+          .split(/\s+/)
+          .map((part) => part[0])
+          .join("")
+          .slice(0, 2)
+          .toUpperCase(),
+        color: "green",
+        description: linesByInvoice.get(invoice.id)?.[0]?.description || "",
+        lines: linesByInvoice.get(invoice.id) || [],
+        dateIso: invoice.factuurdatum.slice(0, 10),
+        date: shortDate(invoice.factuurdatum.slice(0, 10)),
+        due: invoice.vervaldatum ? shortDate(invoice.vervaldatum.slice(0, 10)) : "",
+        amount: invoice.totaal,
+        status: statusMap[invoice.status] || "Concept",
+      }));
+    }
+
+    if (data.journaalposten?.length) {
+      const linesByEntry = new Map();
+      for (const line of data.journaalregels || []) {
+        const lines = linesByEntry.get(line.journaalpost_id) || [];
+        lines.push({
+          account: line.rekeningcode,
+          debit: line.debet_bedrag,
+          credit: line.credit_bedrag,
+          externalId: line.externe_id || "",
+          description: line.omschrijving || "",
+        });
+        linesByEntry.set(line.journaalpost_id, lines);
+      }
+      ledgerEntries.value = data.journaalposten.map((entry) => ({
+        number: entry.boeknummer,
+        date: entry.boekdatum.slice(0, 10),
+        description: entry.omschrijving,
+        reference: "—",
+        vatRate: 0,
+        amountIncludesVat: false,
+        entryMode: "journal",
+        lines: linesByEntry.get(entry.id) || [],
+      }));
+    }
+  } catch (error) {
+    console.warn("Databasegegevens konden niet worden geladen:", error.message);
+  }
+
+  try {
+    companyDetails.value = await apiRequest("/bedrijfsgegevens");
+  } catch (error) {
+    companyDetailsLoadError.value = error.message;
+    console.warn("Bedrijfsgegevens konden niet worden geladen:", error.message);
+  } finally {
+    companyDetailsLoading.value = false;
+  }
+});
+
+provide("bookkeeping", {
+  activePage,
+  navigate,
+  mobileMenuOpen,
+  query,
+  showInvoiceModal,
+  editingInvoiceNumber,
+  showJournalModal,
+  showExternalModal,
+  journalQuery,
+  journalFormError,
+  journalMode,
+  editingBookNumber,
+  externalForm,
+  externalFormError,
+  journalForm,
+  emailInvoice,
+  emailRecipient,
+  connected,
+  syncing,
+  toast,
+  toastTimer,
+  invoiceFormError,
+  invoiceForm,
+  customers,
+  invoiceLinesWithTax,
+  invoiceNetTotal,
+  invoiceVatTotal,
+  invoiceGrossTotal,
+  todayLabel,
+  invoices,
+  transactions,
+  ledgerAccounts,
+  updateLedgerAccount,
+  salesAccounts,
+  externen,
+  ledgerEntries,
+  navItems,
+  companyDetails,
+  companyDetailsLoading,
+  companyDetailsLoadError,
+  updateCompanyDetails,
+  money,
+  shortDate,
+  statusClass,
+  accountForCode,
+  externalsForAccount,
+  partyName,
+  filteredInvoices,
+  openAmount,
+  journalTotals,
+  draftDebits,
+  draftCredits,
+  draftVatAmount,
+  draftGrossAmount,
+  accountTotals,
+  customerCount,
+  supplierCount,
+  externalBalances,
+  debtorOpenTotal,
+  creditorOpenTotal,
+  filteredLedgerRows,
+  notify,
+  openEmail,
+  updateInvoiceEmail,
+  sendInvoice,
+  markPaid,
+  addInvoiceLine,
+  removeInvoiceLine,
+  editInvoice,
+  resetInvoiceForm,
+  nextInvoiceNumber,
+  addInvoice,
+  addExternal,
+  addJournalLine,
+  removeJournalLine,
+  onJournalAccountChange,
+  onQuickAccountChange,
+  editJournalEntry,
+  resetJournalForm,
+  addJournalEntry,
+  connectBank,
+  syncBank,
+  downloadReport,
+});
 </script>
 
 <template>
   <div class="app-shell min-h-screen bg-[#f7f8f6] text-slate-900">
     <aside
-      class="sidebar fixed inset-y-0 left-0 z-30 flex w-[248px] flex-col border-r border-slate-200/80 bg-white"
+      class="sidebar w-62 fixed inset-y-0 left-0 z-30 flex flex-col border-r border-slate-200/80 bg-white"
       :class="{ 'mobile-open': mobileMenuOpen }">
       <a
         class="brand flex items-center gap-3 px-6 pt-7"
         href="#"
-        @click.prevent="activePage = 'Overzicht'">
+        @click.prevent="navigate('Overzicht')">
         <span
           class="brand-mark flex h-9 w-9 items-center justify-center rounded-xl bg-[#1f4539] text-white">
           <Wallet :size="19" :stroke-width="1.8" />
@@ -1427,14 +1332,14 @@ function downloadReport() {
         class="company-switch mx-4 mt-8 flex items-center gap-3 rounded-xl border border-slate-200 px-3 py-3 text-left hover:bg-slate-50">
         <span
           class="flex h-9 w-9 items-center justify-center rounded-lg bg-[#edf4ee] text-xs font-semibold text-[#456752]"
-          >JD</span
+          >{{ companyInitials }}</span
         >
         <span class="min-w-0 flex-1">
           <span class="block truncate text-[12px] font-semibold"
-            >Jeroen de Vries</span
+            >{{ companyDetails.bedrijfsnaam || "Mijn boekhouding" }}</span
           >
           <span class="mt-0.5 block text-[11px] text-slate-500"
-            >Eenmanszaak</span
+            >Bedrijfsgegevens</span
           >
         </span>
         <ChevronDown :size="15" class="text-slate-400" />
@@ -1448,14 +1353,14 @@ function downloadReport() {
         <button
           v-for="item in navItems"
           :key="item.label"
-          class="nav-item flex w-full items-center gap-3 rounded-lg px-3 py-[10px] text-left text-[13px] transition"
+          class="nav-item flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] transition"
           :class="
             activePage === item.label
               ? 'nav-active font-semibold'
               : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
           "
           @click="
-            activePage = item.label;
+            navigate(item.label);
             mobileMenuOpen = false;
           ">
           <component :is="item.icon" :size="17" :stroke-width="1.8" />
@@ -1479,9 +1384,9 @@ function downloadReport() {
             { label: 'Hulp & support', icon: CircleHelp },
           ]"
           :key="item.label"
-          class="nav-item flex w-full items-center gap-3 rounded-lg px-3 py-[10px] text-left text-[13px] text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+          class="nav-item flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
           @click="
-            activePage = item.label;
+            navigate(item.label);
             mobileMenuOpen = false;
           ">
           <component :is="item.icon" :size="17" :stroke-width="1.8" />
@@ -1511,7 +1416,9 @@ function downloadReport() {
             >JD</span
           >
           <span class="min-w-0 flex-1">
-            <span class="block text-[11px] font-semibold">Jeroen de Vries</span>
+            <span class="block text-[11px] font-semibold">{{
+              companyDetails.bedrijfsnaam || "Bedrijfsnaam"
+            }}</span>
             <span class="block text-[10px] text-slate-500"
               >j***@voorbeeld.nl</span
             >
@@ -1521,11 +1428,12 @@ function downloadReport() {
       </div>
     </aside>
 
-    <main class="main-content min-h-screen pl-[248px]">
+    <main class="main-content pl-62 min-h-screen">
       <header
-        class="topbar sticky top-0 z-20 flex h-[68px] items-center justify-between border-b border-slate-200/80 bg-[#f7f8f6]/95 px-9 backdrop-blur">
+        class="topbar h-17 sticky top-0 z-20 flex items-center justify-between border-b border-slate-200/80 bg-[#f7f8f6]/95 px-9 backdrop-blur">
         <div class="flex items-center gap-2 text-[12px] text-slate-400">
-          <span>Jeroen de Vries</span><ChevronRight :size="13" /><span
+          <span>{{ companyDetails.bedrijfsnaam || "Bedrijfsnaam" }}</span
+          ><ChevronRight :size="13" /><span
             class="font-medium text-slate-700"
             >{{ activePage }}</span
           >
@@ -1542,7 +1450,7 @@ function downloadReport() {
             @click="notify('Je bent helemaal bij.')">
             <Bell :size="16" />
             <span
-              class="absolute right-[8px] top-[7px] h-1.5 w-1.5 rounded-full bg-[#d58861] ring-2 ring-white"></span>
+              class="top-1.75 absolute right-2 h-1.5 w-1.5 rounded-full bg-[#d58861] ring-2 ring-white"></span>
           </button>
           <span
             class="ml-2 flex h-8 w-8 items-center justify-center rounded-full bg-[#ece7df] text-[10px] font-semibold text-[#665d52] sm:hidden"
@@ -1551,1144 +1459,8 @@ function downloadReport() {
         </div>
       </header>
 
-      <div class="mx-auto max-w-[1330px] px-9 pb-12 pt-9">
-        <template v-if="activePage === 'Overzicht'">
-          <div class="mb-7 flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <p class="mb-1.5 text-[11px] font-medium text-slate-400">
-                {{ todayLabel }}
-              </p>
-              <h1 class="text-[27px] font-semibold tracking-[-1.1px]">
-                Goedemorgen, Jeroen <span class="wave">✳</span>
-              </h1>
-              <p class="mt-1 text-[13px] text-slate-500">
-                Hier is je financiële overzicht.
-              </p>
-            </div>
-            <button
-              class="primary-button flex h-10 items-center gap-2 rounded-lg px-4 text-[12px] font-semibold text-white transition hover:bg-[#18392f]"
-              @click="
-                resetInvoiceForm();
-                showInvoiceModal = true;
-              ">
-              <Plus :size="16" /> Nieuwe factuur
-            </button>
-          </div>
-
-          <div
-            class="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <article
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <div class="mb-5 flex items-center justify-between">
-                <span class="text-[11px] font-medium text-slate-500"
-                  >Omzet dit jaar</span
-                >
-                <span class="stat-icon bg-[#edf4ee] text-[#52715a]"
-                  ><ArrowUpRight :size="15"
-                /></span>
-              </div>
-              <div class="flex items-end justify-between gap-2">
-                <span class="text-[23px] font-semibold tracking-[-1px]"
-                  >€ 42.680</span
-                >
-                <span
-                  class="mb-1 rounded-full bg-[#edf5ee] px-2 py-1 text-[10px] font-medium text-[#477352]"
-                  >+12,8%</span
-                >
-              </div>
-              <p class="mt-1.5 text-[10px] text-slate-400">vs. vorig jaar</p>
-            </article>
-            <article
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <div class="mb-5 flex items-center justify-between">
-                <span class="text-[11px] font-medium text-slate-500"
-                  >Nog te ontvangen</span
-                >
-                <span class="stat-icon bg-[#f8f1e7] text-[#a47b3f]"
-                  ><Clock3 :size="15"
-                /></span>
-              </div>
-              <div class="flex items-end justify-between gap-2">
-                <span class="text-[23px] font-semibold tracking-[-1px]">{{
-                  money(openAmount)
-                }}</span>
-                <span class="mb-1 text-[10px] font-medium text-slate-400"
-                  >3 facturen</span
-                >
-              </div>
-              <p class="mt-1.5 text-[10px] text-slate-400">
-                waarvan 1 over de datum
-              </p>
-            </article>
-            <article
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <div class="mb-5 flex items-center justify-between">
-                <span class="text-[11px] font-medium text-slate-500"
-                  >Uitgaven deze maand</span
-                >
-                <span class="stat-icon bg-[#f4eeee] text-[#a46f6a]"
-                  ><ArrowDownRight :size="15"
-                /></span>
-              </div>
-              <div class="flex items-end justify-between gap-2">
-                <span class="text-[23px] font-semibold tracking-[-1px]"
-                  >€ 1.284</span
-                >
-                <span
-                  class="mb-1 rounded-full bg-[#f6efed] px-2 py-1 text-[10px] font-medium text-[#9b6b61]"
-                  >−4,2%</span
-                >
-              </div>
-              <p class="mt-1.5 text-[10px] text-slate-400">vs. vorige maand</p>
-            </article>
-            <article
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <div class="mb-5 flex items-center justify-between">
-                <span class="text-[11px] font-medium text-slate-500"
-                  >Btw-reservering</span
-                >
-                <span class="stat-icon bg-[#eeeff7] text-[#6e709d]"
-                  ><Landmark :size="15"
-                /></span>
-              </div>
-              <div class="flex items-end justify-between gap-2">
-                <span class="text-[23px] font-semibold tracking-[-1px]"
-                  >€ 2.946</span
-                >
-                <span class="mb-1 text-[10px] font-medium text-slate-400"
-                  >Q4 2026</span
-                >
-              </div>
-              <p class="mt-1.5 text-[10px] text-slate-400">
-                aangifte voor 31 jan 2027
-              </p>
-            </article>
-          </div>
-
-          <div class="mb-5 grid grid-cols-1 gap-5 xl:grid-cols-[1.55fr_1fr]">
-            <section
-              class="panel rounded-xl border border-slate-200/80 bg-white p-5 sm:p-6">
-              <div class="mb-5 flex items-start justify-between">
-                <div>
-                  <h2 class="text-[13px] font-semibold">
-                    Inkomsten & uitgaven
-                  </h2>
-                  <p class="mt-1 text-[10px] text-slate-400">
-                    Je cashflow over de afgelopen 6 maanden
-                  </p>
-                </div>
-                <button
-                  class="flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-[10px] font-medium text-slate-600"
-                  @click="notify('Overzicht van de laatste 6 maanden.')">
-                  Dit halfjaar <ChevronDown :size="12" />
-                </button>
-              </div>
-              <div
-                class="mb-4 flex items-center gap-4 text-[10px] text-slate-500">
-                <span class="flex items-center gap-1.5"
-                  ><i class="legend-dot bg-[#486b54]"></i>Inkomsten</span
-                >
-                <span class="flex items-center gap-1.5"
-                  ><i class="legend-dot bg-[#d9e2d9]"></i>Uitgaven</span
-                >
-                <span class="ml-auto text-[11px] font-semibold text-slate-800"
-                  >€ 24.860
-                  <span class="font-normal text-slate-400">netto</span></span
-                >
-              </div>
-              <div class="chart-wrap relative h-[190px]">
-                <div
-                  class="chart-grid absolute inset-0 flex flex-col justify-between pb-6">
-                  <span>€ 8k</span><span>€ 6k</span><span>€ 4k</span
-                  ><span>€ 2k</span><span>€ 0</span>
-                </div>
-                <svg
-                  class="chart-svg absolute inset-y-0 right-0 h-[164px] w-[calc(100%-42px)] overflow-visible"
-                  viewBox="0 0 640 164"
-                  preserveAspectRatio="none"
-                  aria-label="Grafiek inkomsten en uitgaven">
-                  <defs>
-                    <linearGradient id="area" x1="0" x2="0" y1="0" y2="1">
-                      <stop
-                        offset="0"
-                        stop-color="#597b62"
-                        stop-opacity=".16" />
-                      <stop offset="1" stop-color="#597b62" stop-opacity="0" />
-                    </linearGradient>
-                  </defs>
-                  <path
-                    d="M0 125 C40 117 58 98 105 102 S160 119 210 83 S264 92 315 68 S370 89 420 55 S477 78 525 36 S580 55 640 18 L640 164 L0 164 Z"
-                    fill="url(#area)" />
-                  <path
-                    d="M0 125 C40 117 58 98 105 102 S160 119 210 83 S264 92 315 68 S370 89 420 55 S477 78 525 36 S580 55 640 18"
-                    fill="none"
-                    stroke="#57785e"
-                    stroke-width="2.5"
-                    vector-effect="non-scaling-stroke" />
-                  <path
-                    d="M0 145 C45 138 60 128 105 130 S164 141 210 121 S263 132 315 112 S374 130 420 105 S472 122 525 91 S585 106 640 81 L640 164 L0 164 Z"
-                    fill="#eaf0e9"
-                    opacity=".8" />
-                  <path
-                    d="M0 145 C45 138 60 128 105 130 S164 141 210 121 S263 132 315 112 S374 130 420 105 S472 122 525 91 S585 106 640 81"
-                    fill="none"
-                    stroke="#bdcbbd"
-                    stroke-width="2"
-                    vector-effect="non-scaling-stroke" />
-                </svg>
-                <div
-                  class="chart-months absolute bottom-0 right-0 flex w-[calc(100%-42px)] justify-between">
-                  <span>jul</span><span>aug</span><span>sep</span
-                  ><span>okt</span><span>nov</span><span>dec</span>
-                </div>
-              </div>
-            </section>
-
-            <section
-              class="panel rounded-xl border border-slate-200/80 bg-white p-5 sm:p-6">
-              <div class="mb-4 flex items-start justify-between">
-                <div>
-                  <h2 class="text-[13px] font-semibold">Facturen</h2>
-                  <p class="mt-1 text-[10px] text-slate-400">
-                    Je recente facturen
-                  </p>
-                </div>
-                <button
-                  class="text-[10px] font-semibold text-[#507258] hover:text-[#284936]"
-                  @click="activePage = 'Facturen'">
-                  Alles bekijken <ArrowRight :size="12" class="ml-0.5 inline" />
-                </button>
-              </div>
-              <div class="divide-y divide-slate-100">
-                <div
-                  v-for="invoice in invoices.slice(0, 4)"
-                  :key="invoice.number"
-                  class="flex items-center gap-3 py-[11px] first:pt-1">
-                  <span class="avatar" :class="`avatar-${invoice.color}`">{{
-                    invoice.initials
-                  }}</span>
-                  <span class="min-w-0 flex-1">
-                    <span class="block truncate text-[11px] font-semibold">{{
-                      invoice.customer
-                    }}</span>
-                    <span class="mt-0.5 block text-[10px] text-slate-400"
-                      >{{ invoice.number }} · {{ invoice.due }}</span
-                    >
-                  </span>
-                  <span class="text-right">
-                    <span class="block text-[11px] font-semibold">{{
-                      money(invoice.amount)
-                    }}</span>
-                    <span
-                      class="mt-1 inline-flex items-center gap-1 text-[9px]"
-                      :class="
-                        invoice.status === 'Betaald'
-                          ? 'text-[#598064]'
-                          : invoice.status === 'Te laat'
-                            ? 'text-[#b87853]'
-                            : 'text-slate-400'
-                      ">
-                      <i
-                        class="status-dot"
-                        :class="`status-${statusClass(invoice.status)}`"></i
-                      >{{ invoice.status }}
-                    </span>
-                  </span>
-                </div>
-              </div>
-              <button
-                class="mt-3 flex w-full items-center justify-center gap-1.5 border-t border-slate-100 pt-3 text-[10px] font-medium text-slate-500 hover:text-slate-800"
-                @click="activePage = 'Facturen'">
-                Bekijk alle facturen <ArrowRight :size="12" />
-              </button>
-            </section>
-          </div>
-
-          <div class="grid grid-cols-1 gap-5 xl:grid-cols-[1.55fr_1fr]">
-            <section
-              class="panel rounded-xl border border-slate-200/80 bg-white p-5 sm:p-6">
-              <div class="mb-4 flex items-start justify-between">
-                <div>
-                  <h2 class="text-[13px] font-semibold">Recente transacties</h2>
-                  <p class="mt-1 text-[10px] text-slate-400">
-                    Wat er binnenkomt en uitgaat
-                  </p>
-                </div>
-                <button
-                  class="text-[10px] font-semibold text-[#507258] hover:text-[#284936]"
-                  @click="activePage = 'Bank'">
-                  Naar bank <ArrowRight :size="12" class="ml-0.5 inline" />
-                </button>
-              </div>
-              <div
-                v-if="!connected"
-                class="mb-4 flex items-center justify-between gap-3 rounded-lg border border-dashed border-slate-200 bg-[#fbfcfa] px-4 py-3">
-                <span class="flex items-center gap-2 text-[11px] text-slate-500"
-                  ><Landmark :size="15" class="text-[#6b876d]" />Koppel je bank
-                  voor actueel inzicht</span
-                >
-                <button
-                  class="shrink-0 text-[10px] font-semibold text-[#507258]"
-                  @click="activePage = 'Bank'">
-                  Bank koppelen <ArrowRight :size="11" class="ml-1 inline" />
-                </button>
-              </div>
-              <div class="divide-y divide-slate-100">
-                <div
-                  v-for="transaction in transactions.slice(0, 3)"
-                  :key="`${transaction.title}-${transaction.detail}`"
-                  class="flex items-center gap-3 py-2.5">
-                  <span
-                    class="transaction-avatar"
-                    :class="`avatar-${transaction.color}`"
-                    >{{ transaction.icon }}</span
-                  >
-                  <span class="min-w-0 flex-1">
-                    <span class="block truncate text-[11px] font-medium">{{
-                      transaction.title
-                    }}</span>
-                    <span
-                      class="mt-0.5 block truncate text-[10px] text-slate-400"
-                      >{{ transaction.detail }}</span
-                    >
-                  </span>
-                  <span
-                    class="text-[11px] font-semibold"
-                    :class="
-                      transaction.amount > 0
-                        ? 'text-[#4d7457]'
-                        : 'text-slate-700'
-                    "
-                    >{{
-                      transaction.amount
-                        ? `${transaction.amount > 0 ? "+" : "−"}${money(Math.abs(transaction.amount))}`
-                        : "—"
-                    }}</span
-                  >
-                </div>
-              </div>
-            </section>
-            <section
-              class="attention-card rounded-xl border border-[#ebe4d7] bg-[#fbf8f2] p-5 sm:p-6">
-              <div class="flex items-start gap-3">
-                <span
-                  class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-[#a07c4a]"
-                  ><FileCheck2 :size="16"
-                /></span>
-                <div>
-                  <h2 class="text-[12px] font-semibold">Even opletten</h2>
-                  <p class="mt-1 text-[10px] leading-relaxed text-slate-500">
-                    Je btw-aangifte voor Q4 komt eraan. Je hebt nog tot 31
-                    januari 2027.
-                  </p>
-                </div>
-              </div>
-              <div
-                class="mt-4 flex items-center justify-between border-t border-[#eae3d7] pt-3">
-                <span class="text-[10px] text-slate-500"
-                  >Geschatte btw-afdracht</span
-                >
-                <span class="text-[12px] font-semibold">€ 2.946</span>
-              </div>
-              <button
-                class="mt-3 text-[10px] font-semibold text-[#8b7049]"
-                @click="activePage = 'Rapportages'">
-                Bekijk btw-overzicht
-                <ArrowRight :size="12" class="ml-0.5 inline" />
-              </button>
-            </section>
-          </div>
-        </template>
-
-        <template v-else-if="activePage === 'Facturen'">
-          <div class="mb-7 flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <p class="mb-1.5 text-[11px] font-medium text-slate-400">
-                VERKOOP
-              </p>
-              <h1 class="text-[27px] font-semibold tracking-[-1.1px]">
-                Facturen
-              </h1>
-              <p class="mt-1 text-[13px] text-slate-500">
-                Beheer en verstuur je facturen.
-              </p>
-            </div>
-            <button
-              class="primary-button flex h-10 items-center gap-2 rounded-lg px-4 text-[12px] font-semibold text-white"
-              @click="
-                resetInvoiceForm();
-                showInvoiceModal = true;
-              ">
-              <Plus :size="16" /> Nieuwe factuur
-            </button>
-          </div>
-          <div class="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <p class="text-[11px] text-slate-500">Totaal openstaand</p>
-              <p class="mt-3 text-[22px] font-semibold">
-                {{ money(openAmount) }}
-              </p>
-            </div>
-            <div
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <p class="text-[11px] text-slate-500">Betaald deze maand</p>
-              <p class="mt-3 text-[22px] font-semibold">
-                {{
-                  money(
-                    invoices
-                      .filter((i) => i.status === "Betaald")
-                      .reduce((sum, i) => sum + i.amount, 0),
-                  )
-                }}
-              </p>
-            </div>
-            <div
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <p class="text-[11px] text-slate-500">Open facturen</p>
-              <p class="mt-3 text-[22px] font-semibold">
-                {{ invoices.filter((i) => i.status !== "Betaald").length }}
-                <span class="text-[12px] font-normal text-slate-400"
-                  >facturen</span
-                >
-              </p>
-            </div>
-          </div>
-          <section
-            class="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-            <div
-              class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
-              <div class="flex items-center gap-2">
-                <h2 class="text-[13px] font-semibold">Alle facturen</h2>
-                <span
-                  class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500"
-                  >{{ filteredInvoices.length }}</span
-                >
-              </div>
-              <div class="flex items-center gap-2">
-                <label
-                  class="flex h-8 items-center gap-2 rounded-lg border border-slate-200 px-2.5"
-                  ><Search :size="14" class="text-slate-400" /><input
-                    v-model="query"
-                    class="w-36 border-0 bg-transparent text-[11px] outline-none placeholder:text-slate-400"
-                    placeholder="Zoek facturen..."
-                /></label>
-                <button
-                  class="flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-[10px] font-medium text-slate-600"
-                  @click="notify('Alle statussen worden getoond.')">
-                  <Filter :size="13" /> Filter
-                </button>
-              </div>
-            </div>
-            <div class="overflow-x-auto">
-              <table class="w-full min-w-[700px] text-left">
-                <thead>
-                  <tr class="table-head">
-                    <th>FACTUUR</th>
-                    <th>KLANT</th>
-                    <th>DATUM</th>
-                    <th>VERVALDATUM</th>
-                    <th>BEDRAG</th>
-                    <th>STATUS</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="invoice in filteredInvoices"
-                    :key="invoice.number"
-                    class="table-row">
-                    <td class="font-medium text-slate-700">
-                      {{ invoice.number
-                      }}<span
-                        class="mt-0.5 block text-[10px] font-normal text-slate-400"
-                        >{{ invoice.description }}</span
-                      >
-                    </td>
-                    <td>
-                      <span class="flex items-center gap-2"
-                        ><i
-                          class="avatar avatar-sm"
-                          :class="`avatar-${invoice.color}`"
-                          >{{ invoice.initials }}</i
-                        >{{ invoice.customer }}</span
-                      >
-                    </td>
-                    <td>{{ invoice.date }}</td>
-                    <td>{{ invoice.due }}</td>
-                    <td class="font-semibold text-slate-800">
-                      {{ money(invoice.amount) }}
-                    </td>
-                    <td>
-                      <span
-                        class="status-pill"
-                        :class="`pill-${statusClass(invoice.status)}`"
-                        ><i
-                          class="status-dot"
-                          :class="`status-${statusClass(invoice.status)}`"></i
-                        >{{ invoice.status }}</span
-                      >
-                    </td>
-                    <td>
-                      <span class="flex items-center justify-end">
-                        <button
-                          v-if="invoice.lines?.length"
-                          class="table-action"
-                          :aria-label="`Factuur ${invoice.number} aanpassen`"
-                          title="Factuur aanpassen"
-                          @click="editInvoice(invoice.number)">
-                          <Pencil :size="13" />
-                        </button>
-                        <button
-                          v-if="invoice.status === 'Betaald'"
-                          class="table-action"
-                          @click="notify(`${invoice.number} is betaald.`)">
-                          <Check :size="14" /></button
-                        ><button
-                          v-else
-                          class="table-action"
-                          title="Mail factuur (demo)"
-                          @click="openEmail(invoice)">
-                          <Mail :size="14" />
-                        </button>
-                      </span>
-                    </td>
-                  </tr>
-                  <tr v-if="!filteredInvoices.length">
-                    <td
-                      colspan="7"
-                      class="py-12 text-center text-[12px] text-slate-400">
-                      Geen facturen gevonden.
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <div
-              class="flex items-center justify-between border-t border-slate-100 px-5 py-3 text-[10px] text-slate-400">
-              <span
-                >{{ filteredInvoices.length }} van
-                {{ invoices.length }} facturen</span
-              >
-              <div class="flex items-center gap-2">
-                <button class="page-button" aria-label="Vorige pagina">
-                  <ChevronLeft :size="14" /></button
-                ><span>Pagina 1 van 1</span
-                ><button class="page-button" aria-label="Volgende pagina">
-                  <ChevronRight :size="14" />
-                </button>
-              </div>
-            </div>
-          </section>
-          <p class="mt-4 flex items-center gap-1.5 text-[10px] text-slate-400">
-            <CircleHelp :size="13" /> Mailen en downloaden zijn in deze MVP nog
-            demo-acties.
-          </p>
-        </template>
-
-        <template v-else-if="activePage === 'Transacties'">
-          <div class="mb-7 flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <p class="mb-1.5 text-[11px] font-medium text-slate-400">
-                BOEKHOUDING
-              </p>
-              <h1 class="text-[27px] font-semibold tracking-[-1.1px]">
-                Transacties
-              </h1>
-              <p class="mt-1 text-[13px] text-slate-500">
-                Elke boeking heeft een debet- en creditzijde.
-              </p>
-            </div>
-            <button
-              class="primary-button flex h-10 items-center gap-2 rounded-lg px-4 text-[12px] font-semibold text-white"
-              @click="
-                resetJournalForm();
-                showJournalModal = true;
-              ">
-              <Plus :size="16" /> Nieuwe boeking
-            </button>
-          </div>
-          <div class="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <p class="text-[11px] text-slate-500">Totaal debet</p>
-              <p class="mt-3 text-[22px] font-semibold">
-                {{ money(journalTotals.debit) }}
-              </p>
-            </div>
-            <div
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <p class="text-[11px] text-slate-500">Totaal credit</p>
-              <p class="mt-3 text-[22px] font-semibold">
-                {{ money(journalTotals.credit) }}
-              </p>
-            </div>
-            <div
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <p class="text-[11px] text-slate-500">Grootboekrekeningen</p>
-              <p class="mt-3 text-[22px] font-semibold">
-                {{ ledgerAccounts.length }}
-                <span class="text-[12px] font-normal text-slate-400"
-                  >rekeningen</span
-                >
-              </p>
-            </div>
-          </div>
-          <section
-            class="mb-5 overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-            <div
-              class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
-              <div>
-                <h2 class="text-[13px] font-semibold">Boekingen</h2>
-                <p class="mt-1 text-[10px] text-slate-400">
-                  Transacties en bijbehorende grootboekregels
-                </p>
-              </div>
-              <label
-                class="flex h-8 items-center gap-2 rounded-lg border border-slate-200 px-2.5">
-                <Search :size="14" class="text-slate-400" />
-                <input
-                  v-model="journalQuery"
-                  class="w-40 border-0 bg-transparent text-[11px] outline-none placeholder:text-slate-400"
-                  placeholder="Zoek boekingen..." />
-              </label>
-            </div>
-            <div class="overflow-x-auto">
-              <table class="w-full min-w-[980px] text-left">
-                <thead>
-                  <tr class="table-head">
-                    <th>DATUM</th>
-                    <th>BOEKING</th>
-                    <th>OMSCHRIJVING</th>
-                    <th>REKENING</th>
-                    <th>EXTERNE</th>
-                    <th>BTW</th>
-                    <th class="text-right">DEBET</th>
-                    <th class="text-right">CREDIT</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="line in filteredLedgerRows"
-                    :key="line.key"
-                    class="table-row">
-                    <td>{{ shortDate(line.date) }}</td>
-                    <td class="font-medium text-slate-700">
-                      {{ line.number }}
-                    </td>
-                    <td class="max-w-[230px] truncate">
-                      {{ line.description
-                      }}<span
-                        v-if="line.reference !== '—'"
-                        class="mt-0.5 block text-[9px] text-slate-400"
-                        >Ref. {{ line.reference }}</span
-                      >
-                    </td>
-                    <td>
-                      <span class="font-medium text-slate-700">{{
-                        line.account
-                      }}</span
-                      ><span class="ml-1.5">{{ line.accountName }}</span>
-                    </td>
-                    <td>{{ line.externalName || "—" }}</td>
-                    <td>
-                      {{
-                        line.vatRate === "Gemengd"
-                          ? "Gemengd"
-                          : `${line.vatRate}%`
-                      }}
-                    </td>
-                    <td class="text-right font-medium text-slate-700">
-                      {{ line.debit ? money(line.debit) : "—" }}
-                    </td>
-                    <td class="pr-5 text-right font-medium text-slate-700">
-                      {{ line.credit ? money(line.credit) : "—" }}
-                    </td>
-                    <td class="pr-3 text-right">
-                      <button
-                        v-if="line.lineIndex === 0"
-                        class="table-action"
-                        :aria-label="`Boeking ${line.number} aanpassen`"
-                        title="Boeking aanpassen"
-                        @click="
-                          line.entryMode === 'invoice'
-                            ? editInvoice(line.invoiceNumber)
-                            : editJournalEntry(line.number)
-                        ">
-                        <Pencil :size="13" />
-                      </button>
-                    </td>
-                  </tr>
-                  <tr v-if="!filteredLedgerRows.length">
-                    <td
-                      colspan="9"
-                      class="py-12 text-center text-[12px] text-slate-400">
-                      Geen grootboekregels gevonden.
-                    </td>
-                  </tr>
-                </tbody>
-                <tfoot
-                  v-if="!journalQuery"
-                  class="border-t border-slate-200 bg-[#fafbf9]">
-                  <tr class="text-[10px] font-semibold text-slate-700">
-                    <td colspan="6" class="px-5 py-3">
-                      Totaal — debet en credit zijn in balans
-                    </td>
-                    <td class="px-3 py-3 text-right">
-                      {{ money(journalTotals.debit) }}
-                    </td>
-                    <td class="px-5 py-3 text-right">
-                      {{ money(journalTotals.credit) }}
-                    </td>
-                    <td></td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </section>
-          <section
-            class="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-            <div class="border-b border-slate-100 px-5 py-4">
-              <h2 class="text-[13px] font-semibold">Rekeningsaldi</h2>
-              <p class="mt-1 text-[10px] text-slate-400">
-                Debet en credit per grootboekrekening
-              </p>
-            </div>
-            <div class="overflow-x-auto">
-              <table class="w-full min-w-[600px] text-left">
-                <thead>
-                  <tr class="table-head">
-                    <th>REKENING</th>
-                    <th>GROEP</th>
-                    <th class="text-right">DEBET</th>
-                    <th class="text-right">CREDIT</th>
-                    <th class="text-right">SALDO</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="account in accountTotals"
-                    :key="account.code"
-                    class="table-row">
-                    <td>
-                      <span class="font-medium text-slate-700">{{
-                        account.code
-                      }}</span
-                      ><span class="ml-2">{{ account.name }}</span>
-                    </td>
-                    <td>{{ account.group }}</td>
-                    <td class="text-right">
-                      {{ account.debit ? money(account.debit) : "—" }}
-                    </td>
-                    <td class="text-right">
-                      {{ account.credit ? money(account.credit) : "—" }}
-                    </td>
-                    <td class="pr-5 text-right font-medium text-slate-700">
-                      {{
-                        account.balance
-                          ? `${money(Math.abs(account.balance))} ${account.balance > 0 ? "D" : "C"}`
-                          : "—"
-                      }}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-          <section
-            class="mt-5 overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-            <div class="border-b border-slate-100 px-5 py-4">
-              <h2 class="text-[13px] font-semibold">
-                Debiteuren- en crediteurenboek
-              </h2>
-              <p class="mt-1 text-[10px] text-slate-400">
-                Open saldo per klant of leverancier, gekoppeld aan rekening 1300
-                of 1400
-              </p>
-              <div class="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[10px]">
-                <span class="text-slate-500"
-                  >Te ontvangen
-                  <strong class="ml-1 text-slate-800">{{
-                    money(debtorOpenTotal)
-                  }}</strong></span
-                >
-                <span class="text-slate-500"
-                  >Te betalen
-                  <strong class="ml-1 text-slate-800">{{
-                    money(creditorOpenTotal)
-                  }}</strong></span
-                >
-              </div>
-            </div>
-            <div class="overflow-x-auto">
-              <table class="w-full min-w-[650px] text-left">
-                <thead>
-                  <tr class="table-head">
-                    <th>EXTERNE</th>
-                    <th>TYPE</th>
-                    <th>GROOTBOEKREKENING</th>
-                    <th class="text-right">SALDO</th>
-                    <th>STATUS</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="party in externalBalances"
-                    :key="party.id"
-                    class="table-row">
-                    <td>
-                      <span class="font-medium text-slate-700">{{
-                        party.name
-                      }}</span
-                      ><span class="mt-0.5 block text-[9px] text-slate-400">{{
-                        party.email || "Geen e-mailadres"
-                      }}</span>
-                    </td>
-                    <td>
-                      {{
-                        party.type === "customer"
-                          ? "Klant / debiteur"
-                          : "Leverancier / crediteur"
-                      }}
-                    </td>
-                    <td>
-                      <span class="font-medium text-slate-700">{{
-                        party.accountCode
-                      }}</span
-                      ><span class="ml-1.5">{{
-                        party.type === "customer" ? "Debiteuren" : "Crediteuren"
-                      }}</span>
-                    </td>
-                    <td class="text-right font-medium text-slate-700">
-                      {{ party.balance ? money(Math.abs(party.balance)) : "—" }}
-                    </td>
-                    <td class="pr-5">
-                      {{
-                        party.hasEntries
-                          ? party.balance
-                            ? party.type === "customer"
-                              ? "Te ontvangen"
-                              : "Te betalen"
-                            : "Vereffend"
-                          : "Geen boekingen"
-                      }}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-          <p class="mt-4 flex items-center gap-1.5 text-[10px] text-slate-400">
-            <CircleHelp :size="13" /> Dit transactiescherm gebruikt
-            voorbeeldboekingen en een beperkt voorbeeldrekeningschema.
-          </p>
-        </template>
-
-        <template v-else-if="activePage === 'Bank'">
-          <div class="mb-7 flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <p class="mb-1.5 text-[11px] font-medium text-slate-400">
-                FINANCIËN
-              </p>
-              <h1 class="text-[27px] font-semibold tracking-[-1.1px]">Bank</h1>
-              <p class="mt-1 text-[13px] text-slate-500">
-                Je zakelijke rekening en transacties.
-              </p>
-            </div>
-            <button
-              v-if="connected"
-              class="flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-[12px] font-semibold text-slate-600"
-              :disabled="syncing"
-              @click="syncBank">
-              <ArrowDownLeft :size="15" />
-              {{ syncing ? "Bijwerken…" : "Synchroniseren" }}
-            </button>
-          </div>
-          <section
-            v-if="!connected"
-            class="mb-5 rounded-xl border border-slate-200/80 bg-white p-7 sm:p-10">
-            <div class="mx-auto max-w-[470px] text-center">
-              <span
-                class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#edf4ee] text-[#54735c]"
-                ><Landmark :size="22"
-              /></span>
-              <h2 class="mt-5 text-[18px] font-semibold tracking-[-.4px]">
-                Koppel je zakelijke rekening
-              </h2>
-              <p
-                class="mx-auto mt-2 max-w-[390px] text-[12px] leading-relaxed text-slate-500">
-                Zie je transacties op één plek en houd grip op je cashflow. In
-                deze preview is de koppeling een demo.
-              </p>
-              <button
-                class="primary-button mt-5 inline-flex h-10 items-center gap-2 rounded-lg px-4 text-[12px] font-semibold text-white"
-                @click="connectBank">
-                <Landmark :size="15" /> Probeer demo-koppeling
-              </button>
-              <p class="mt-4 text-[10px] text-slate-400">
-                Geen echte bankgegevens worden opgehaald of opgeslagen.
-              </p>
-            </div>
-          </section>
-          <section
-            v-else
-            class="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#dfe8df] bg-[#f1f6f1] px-5 py-4">
-            <div class="flex items-center gap-3">
-              <span
-                class="flex h-9 w-9 items-center justify-center rounded-full bg-white text-[#4c7656]"
-                ><CheckCheck :size="17"
-              /></span>
-              <div>
-                <h2 class="text-[12px] font-semibold">
-                  Zakelijke rekening gekoppeld
-                  <span
-                    class="ml-1.5 inline-flex h-1.5 w-1.5 rounded-full bg-[#5b9466]"></span>
-                </h2>
-                <p class="mt-1 text-[10px] text-slate-500">
-                  Demo rekening •••• 4821 · laatst bijgewerkt zojuist
-                </p>
-              </div>
-            </div>
-            <button
-              class="text-[10px] font-semibold text-slate-500"
-              @click="
-                connected = false;
-                notify('Demo-bankrekening ontkoppeld.');
-              ">
-              Ontkoppelen
-            </button>
-          </section>
-          <div class="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <p class="text-[11px] text-slate-500">Banksaldo</p>
-              <p class="mt-3 text-[22px] font-semibold">
-                {{ connected ? "€ 8.420,60" : "—" }}
-              </p>
-            </div>
-            <div
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <p class="text-[11px] text-slate-500">Inkomsten deze maand</p>
-              <p class="mt-3 text-[22px] font-semibold">
-                {{ connected ? "€ 6.240,00" : "—" }}
-              </p>
-            </div>
-            <div
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <p class="text-[11px] text-slate-500">Uitgaven deze maand</p>
-              <p class="mt-3 text-[22px] font-semibold">
-                {{ connected ? "€ 1.284,30" : "—" }}
-              </p>
-            </div>
-          </div>
-          <section
-            class="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-            <div
-              class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-              <div>
-                <h2 class="text-[13px] font-semibold">Transacties</h2>
-                <p class="mt-1 text-[10px] text-slate-400">
-                  {{
-                    connected
-                      ? "Voorbeeldtransacties"
-                      : "Koppel je rekening om transacties te bekijken"
-                  }}
-                </p>
-              </div>
-              <button
-                class="text-[10px] font-semibold text-[#507258]"
-                @click="
-                  notify(
-                    'Transacties koppelen automatisch aan je administratie in een volgende versie.',
-                  )
-                ">
-                Regels beheren
-              </button>
-            </div>
-            <div v-if="connected" class="divide-y divide-slate-100 px-5">
-              <div
-                v-for="transaction in transactions"
-                :key="`${transaction.title}-${transaction.detail}`"
-                class="flex items-center gap-3 py-3">
-                <span
-                  class="transaction-avatar"
-                  :class="`avatar-${transaction.color}`"
-                  >{{ transaction.icon }}</span
-                >
-                <span class="min-w-0 flex-1"
-                  ><span class="block text-[11px] font-medium">{{
-                    transaction.title
-                  }}</span
-                  ><span class="mt-0.5 block text-[10px] text-slate-400">{{
-                    transaction.detail
-                  }}</span></span
-                >
-                <span
-                  class="text-[11px] font-semibold"
-                  :class="
-                    transaction.amount > 0 ? 'text-[#4d7457]' : 'text-slate-700'
-                  "
-                  >{{
-                    transaction.amount
-                      ? `${transaction.amount > 0 ? "+" : "−"}${money(Math.abs(transaction.amount))}`
-                      : "—"
-                  }}</span
-                >
-              </div>
-            </div>
-            <div
-              v-else
-              class="px-5 py-12 text-center text-[11px] text-slate-400">
-              Nog geen bankrekening gekoppeld.
-            </div>
-          </section>
-          <p class="mt-4 flex items-center gap-1.5 text-[10px] text-slate-400">
-            <CircleHelp :size="13" /> Een echte bankkoppeling vereist een
-            PSD2-provider en aanvullende configuratie.
-          </p>
-        </template>
-
-        <template v-else-if="activePage === 'Klanten'">
-          <div class="mb-7 flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <p class="mb-1.5 text-[11px] font-medium text-slate-400">
-                RELATIES
-              </p>
-              <h1 class="text-[27px] font-semibold tracking-[-1.1px]">
-                Klanten & leveranciers
-              </h1>
-              <p class="mt-1 text-[13px] text-slate-500">
-                Beheer de externen die je aan debiteuren- en
-                crediteurenboekingen koppelt.
-              </p>
-            </div>
-            <button
-              class="primary-button flex h-10 items-center gap-2 rounded-lg px-4 text-[12px] font-semibold text-white"
-              @click="
-                externalFormError = '';
-                showExternalModal = true;
-              ">
-              <Plus :size="16" /> Nieuwe externe
-            </button>
-          </div>
-          <div class="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <p class="text-[11px] text-slate-500">Klanten / debiteuren</p>
-              <p class="mt-3 text-[22px] font-semibold">
-                {{ customerCount }}
-                <span class="text-[12px] font-normal text-slate-400"
-                  >relaties</span
-                >
-              </p>
-            </div>
-            <div
-              class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-              <p class="text-[11px] text-slate-500">
-                Leveranciers / crediteuren
-              </p>
-              <p class="mt-3 text-[22px] font-semibold">
-                {{ supplierCount }}
-                <span class="text-[12px] font-normal text-slate-400"
-                  >relaties</span
-                >
-              </p>
-            </div>
-          </div>
-          <section
-            class="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-            <div class="border-b border-slate-100 px-5 py-4">
-              <h2 class="text-[13px] font-semibold">Relatiebeheer</h2>
-              <p class="mt-1 text-[10px] text-slate-400">
-                Deze lijst wordt gebruikt bij boekingen op Debiteuren en
-                Crediteuren.
-              </p>
-            </div>
-            <div class="overflow-x-auto">
-              <table class="w-full min-w-[560px] text-left">
-                <thead>
-                  <tr class="table-head">
-                    <th>NAAM</th>
-                    <th>TYPE</th>
-                    <th>E-MAIL</th>
-                    <th>GROOTBOEKREKENING</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="party in thirdParties"
-                    :key="party.id"
-                    class="table-row">
-                    <td class="font-medium text-slate-700">{{ party.name }}</td>
-                    <td>
-                      <span
-                        class="status-pill"
-                        :class="
-                          party.type === 'customer'
-                            ? 'pill-openstaand'
-                            : 'pill-betaald'
-                        "
-                        >{{
-                          party.type === "customer"
-                            ? "Klant / debiteur"
-                            : "Leverancier / crediteur"
-                        }}</span
-                      >
-                    </td>
-                    <td>{{ party.email || "—" }}</td>
-                    <td>
-                      {{
-                        party.type === "customer"
-                          ? "1300 · Debiteuren"
-                          : "1400 · Crediteuren"
-                      }}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </template>
-
-        <template v-else>
-          <div class="mb-7">
-            <p class="mb-1.5 text-[11px] font-medium text-slate-400">
-              HOUDBOEK
-            </p>
-            <h1 class="text-[27px] font-semibold tracking-[-1.1px]">
-              {{ activePage }}
-            </h1>
-          </div>
-          <section
-            class="rounded-xl border border-slate-200/80 bg-white px-6 py-14 text-center">
-            <span
-              class="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-[#edf4ee] text-[#54735c]"
-              ><component
-                :is="
-                  activePage === 'Rapportages'
-                    ? ArrowUpRight
-                    : activePage === 'Instellingen'
-                      ? Settings
-                      : CircleHelp
-                "
-                :size="20"
-            /></span>
-            <h2 class="mt-4 text-[15px] font-semibold">
-              {{ activePage }} komt eraan
-            </h2>
-            <p
-              class="mx-auto mt-2 max-w-[370px] text-[12px] leading-relaxed text-slate-500">
-              Dit onderdeel is nog niet ingericht in de eerste MVP. Je kunt wel
-              alvast facturen maken en de demo-bankkoppeling bekijken.
-            </p>
-            <button
-              class="primary-button mt-5 inline-flex h-9 items-center gap-2 rounded-lg px-3.5 text-[11px] font-semibold text-white"
-              @click="activePage = 'Overzicht'">
-              <ArrowLeft :size="14" /> Terug naar overzicht
-            </button>
-          </section>
-        </template>
+      <div class="max-w-332.5 mx-auto px-9 pb-12 pt-9">
+        <RouterView />
       </div>
     </main>
 
@@ -2712,7 +1484,7 @@ function downloadReport() {
         class="modal-backdrop fixed inset-0 z-40 flex items-center justify-center overflow-y-auto p-4"
         @click.self="showJournalModal = false">
         <section
-          class="modal-card my-auto w-full max-w-[760px] rounded-2xl bg-white p-6 shadow-2xl sm:p-7"
+          class="modal-card max-w-190 my-auto w-full rounded-2xl bg-white p-6 shadow-2xl sm:p-7"
           role="dialog"
           aria-modal="true"
           aria-labelledby="journal-modal-title">
@@ -2939,7 +1711,7 @@ function downloadReport() {
             </div>
             <template v-else>
               <div class="overflow-x-auto rounded-lg border border-slate-200">
-                <table class="w-full min-w-[780px] text-left">
+                <table class="min-w-195 w-full text-left">
                   <thead>
                     <tr class="table-head">
                       <th>GROOTBOEKREKENING</th>
@@ -3083,7 +1855,7 @@ function downloadReport() {
         class="modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4"
         @click.self="showExternalModal = false">
         <section
-          class="modal-card w-full max-w-[460px] rounded-2xl bg-white p-6 shadow-2xl sm:p-7"
+          class="modal-card max-w-115 w-full rounded-2xl bg-white p-6 shadow-2xl sm:p-7"
           role="dialog"
           aria-modal="true"
           aria-labelledby="external-modal-title">
@@ -3123,6 +1895,7 @@ function downloadReport() {
               <select v-model="externalForm.type" class="form-input">
                 <option value="customer">Klant / debiteur</option>
                 <option value="supplier">Leverancier / crediteur</option>
+                <option value="both">Beide</option>
               </select>
             </label>
             <label class="form-label"
@@ -3133,6 +1906,14 @@ function downloadReport() {
                 type="email"
                 class="form-input"
                 placeholder="boekhouding@bedrijf.nl"
+            /></label>
+            <label class="form-label"
+              >Contactpersoon
+              <span class="font-normal text-slate-400">(optioneel)</span
+              ><input
+                v-model="externalForm.contact"
+                class="form-input"
+                placeholder="Naam contactpersoon"
             /></label>
             <p
               v-if="externalFormError"
@@ -3163,7 +1944,7 @@ function downloadReport() {
         class="modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4"
         @click.self="emailInvoice = null">
         <section
-          class="modal-card w-full max-w-[460px] rounded-2xl bg-white p-6 shadow-2xl sm:p-7"
+          class="modal-card max-w-115 w-full rounded-2xl bg-white p-6 shadow-2xl sm:p-7"
           role="dialog"
           aria-modal="true"
           aria-labelledby="email-modal-title">
@@ -3201,7 +1982,8 @@ function downloadReport() {
                 Voorbeeld e-mail
               </p>
               <p class="mt-2 text-[10px] text-slate-500">
-                Onderwerp: Factuur {{ emailInvoice.number }} van Jeroen de Vries
+                Onderwerp: Factuur {{ emailInvoice.number }} van
+                {{ companyDetails.bedrijfsnaam || "Bedrijfsnaam" }}
               </p>
               <p class="mt-1 text-[10px] leading-relaxed text-slate-500">
                 In deze demo wordt geen e-mail verstuurd. De factuur krijgt na
@@ -3232,7 +2014,7 @@ function downloadReport() {
         class="modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4"
         @click.self="showInvoiceModal = false">
         <section
-          class="modal-card my-auto max-h-[calc(100vh-32px)] w-full max-w-[850px] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl sm:p-7"
+          class="modal-card max-w-212.5 my-auto max-h-[calc(100vh-32px)] w-full overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl sm:p-7"
           role="dialog"
           aria-modal="true"
           aria-labelledby="invoice-modal-title">
@@ -3302,7 +2084,7 @@ function downloadReport() {
               /></label>
             </div>
             <section class="overflow-x-auto rounded-lg border border-slate-200">
-              <table class="w-full min-w-[700px] text-left">
+              <table class="min-w-175 w-full text-left">
                 <thead>
                   <tr class="table-head">
                     <th>OMSCHRIJVING</th>

@@ -1,0 +1,39 @@
+# Houdboek repository instructions
+
+## Stack and commands
+
+- This is a Vue 3 single-page demo built with Vite 8, Tailwind CSS 4, and `@lucide/vue`.
+- Install dependencies with `npm ci` (use `npm install` only when intentionally changing dependencies).
+- Start the web app and API together with `npm run dev`; this runs Vite on `5173` and the Express API on `3001`.
+- Start only the Vite app with `npm run dev:web`; start only the API with `npm run dev:api`.
+- Seed or verify the MariaDB ledger accounts with `npm run db:seed`.
+- Create a production build with `npm run build`.
+- Preview the built app with `npm run preview`.
+- There is currently no test runner, lint script, or type-check script in `package.json`; do not invent a test command. A focused verification is `npm run build`, since package scripts do not expose a single-test option.
+
+## Architecture
+
+- `src/main.js` mounts `App.vue` and installs the Vue Router instance from `src/router/index.js`; `index.html` provides the `#app` mount point and Dutch page metadata.
+- `server/index.js` is the Express/MariaDB API; `server/db.js` owns the `mysql2/promise` pool and reads credentials from `.env`.
+- API database settings use `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `API_PORT`. Copy `.env.example` to `.env` for local configuration; never commit `.env`.
+- Vite proxies `/api` to the Express API. The shared in-memory app state remains the fallback/demo state and can also load and write existing `houdboek` records through `/api/startgegevens`, `/api/externen`, `/api/facturen`, and `/api/journaalposten`.
+- MariaDB tables and columns used by the API are Dutch: `grootboekrekeningen`, `externen`, `facturen`, `factuurregels`, `journaalposten`, and `journaalregels`.
+- For an existing database, run `server/migrations/001_nederlandse_tabel_en_kolomnamen.sql` once after backing it up; it assumes the table `externen` has already been renamed.
+- `src/App.vue` is the application shell and the main state/business-logic module. It owns modals, invoices, third parties, bank state, journal entries, and derived totals.
+- `src/router/index.js` defines Dutch URL paths and maps them to the feature views. `App.vue` renders the matched route with `<RouterView />`; route metadata supplies the active Dutch page label.
+- To add or change a page link, add the route and update the `navigate` label-to-path map in `src/App.vue`. Use `navigate(...)` from the `"bookkeeping"` provider instead of mutating `activePage`.
+- `src/views/*.vue` are feature views (`Overview`, `Invoices`, `Transactions`, `Bank`, `Externals`, and `Placeholder`). They consume shared application state and actions through Vue's `provide`/`inject` API using the `"bookkeeping"` key.
+- State is intentionally demo/in-memory: all seeded data lives in `src/App.vue` and changes reset on refresh. There is no backend, persistence, or Pinia store.
+- The Tailwind Vite plugin is enabled in `vite.config.mjs`; Tailwind utilities are used in templates, while shared custom classes and responsive overrides live in `src/style.css`.
+
+## State and conventions
+
+- Keep shared reactive state and cross-view actions in `src/App.vue`, and expose them in the `"bookkeeping"` provider object. Add to that object whenever a view needs a new ref, computed value, or function.
+- Feature views normally use `<script setup>`, import icons from `@lucide/vue`, and destructure only their required shared values from `inject("bookkeeping")`.
+- Navigation labels, customer-facing text, status values, date formats, and currency formatting are Dutch. Preserve this language and use `nl-NL` formatting conventions.
+- Use the existing formatting helpers rather than introducing parallel formatters: `money` for EUR and `shortDate` for Dutch dates.
+- Demo actions should remain local and use `notify(...)` for feedback. The bank connection and CSV export are browser-only simulations; no real banking or mail service is implemented.
+- Invoice and ledger totals are computed in `src/App.vue`. VAT and gross amounts are derived with existing cent-rounded calculations; preserve those calculations when changing invoice or journal behavior.
+- Ledger entries use debits and credits with account codes and optional external-party IDs. The Transactions view flattens entries into ledger rows, while balance views derive totals from the same `ledgerEntries` source.
+- `server/accounts.js` contains the default ledger-account list. The API and `npm run db:seed` seed these defaults only when `grootboekrekeningen` is empty, preserving accounts that have been manually edited.
+- UI labels and most status strings are code-defined rather than translation resources. Add or change matching status classes in `src/style.css` when introducing a new status (for example, the `pill-*` and `status-*` patterns).
