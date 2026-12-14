@@ -1,5 +1,6 @@
 <script setup>
 import { inject } from "vue";
+import DataTable from "../components/DataTable.vue";
 import {
   CircleHelp,
   Pencil,
@@ -28,7 +29,7 @@ const {
 <template>
   <div class="mb-7 flex flex-wrap items-end justify-between gap-4">
     <div>
-      <p class="mb-1.5 text-[11px] font-medium text-slate-400">
+      <p class="mb-1.5 text-xs font-medium text-slate-400">
         BOEKHOUDING
       </p>
       <h1 class="text-[27px] font-semibold tracking-[-1.1px]">
@@ -39,7 +40,7 @@ const {
       </p>
     </div>
     <button
-      class="primary-button flex h-10 items-center gap-2 rounded-lg px-4 text-[12px] font-semibold text-white"
+      class="primary-button flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-semibold text-(--color-surface)"
       @click="
         resetJournalForm();
         showJournalModal = true;
@@ -50,24 +51,24 @@ const {
   <div class="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
     <div
       class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-      <p class="text-[11px] text-slate-500">Totaal debet</p>
+      <p class="text-xs text-slate-500">Totaal debet</p>
       <p class="mt-3 text-[22px] font-semibold">
         {{ money(journalTotals.debit) }}
       </p>
     </div>
     <div
       class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-      <p class="text-[11px] text-slate-500">Totaal credit</p>
+      <p class="text-xs text-slate-500">Totaal credit</p>
       <p class="mt-3 text-[22px] font-semibold">
         {{ money(journalTotals.credit) }}
       </p>
     </div>
     <div
       class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-      <p class="text-[11px] text-slate-500">Grootboekrekeningen</p>
+      <p class="text-xs text-slate-500">Grootboekrekeningen</p>
       <p class="mt-3 text-[22px] font-semibold">
         {{ ledgerAccounts.length }}
-        <span class="text-[12px] font-normal text-slate-400"
+        <span class="text-xs font-normal text-slate-400"
           >rekeningen</span
         >
       </p>
@@ -79,7 +80,7 @@ const {
       class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
       <div>
         <h2 class="text-[13px] font-semibold">Boekingen</h2>
-        <p class="mt-1 text-[10px] text-slate-400">
+        <p class="mt-1 text-xs text-slate-400">
           Transacties en bijbehorende grootboekregels
         </p>
       </div>
@@ -88,12 +89,11 @@ const {
         <Search :size="14" class="text-slate-400" />
         <input
           v-model="journalQuery"
-          class="w-40 border-0 bg-transparent text-[11px] outline-none placeholder:text-slate-400"
+          class="w-40 border-0 bg-transparent text-xs outline-none placeholder:text-slate-400"
           placeholder="Zoek boekingen..." />
       </label>
     </div>
-    <div class="overflow-x-auto">
-      <table class="w-full min-w-[980px] text-left">
+    <DataTable table-class="min-w-[980px]">
         <thead>
           <tr class="table-head">
             <th>DATUM</th>
@@ -162,7 +162,7 @@ const {
           <tr v-if="!filteredLedgerRows.length">
             <td
               colspan="9"
-              class="py-12 text-center text-[12px] text-slate-400">
+              class="py-12 text-center text-xs text-slate-400">
               Geen grootboekregels gevonden.
             </td>
           </tr>
@@ -170,7 +170,7 @@ const {
         <tfoot
           v-if="!journalQuery"
           class="border-t border-slate-200 bg-[#fafbf9]">
-          <tr class="text-[10px] font-semibold text-slate-700">
+          <tr class="text-xs font-semibold text-slate-700">
             <td colspan="6" class="px-5 py-3">
               Totaal — debet en credit zijn in balans
             </td>
@@ -183,25 +183,24 @@ const {
             <td></td>
           </tr>
         </tfoot>
-      </table>
-    </div>
+    </DataTable>
   </section>
   <section
     class="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
     <div class="border-b border-slate-100 px-5 py-4">
       <h2 class="text-[13px] font-semibold">Rekeningsaldi</h2>
-      <p class="mt-1 text-[10px] text-slate-400">
-        Debet en credit per grootboekrekening
+      <p class="mt-1 text-xs text-slate-400">
+        Beginstanden en boekingsmutaties per grootboekrekening
       </p>
     </div>
-    <div class="overflow-x-auto">
-      <table class="w-full min-w-[600px] text-left">
+    <DataTable table-class="min-w-[760px]">
         <thead>
           <tr class="table-head">
             <th>REKENING</th>
             <th>GROEP</th>
-            <th class="text-right">DEBET</th>
-            <th class="text-right">CREDIT</th>
+            <th class="text-right">BEGINSTAND</th>
+            <th class="text-right">MUTATIES DEBET</th>
+            <th class="text-right">MUTATIES CREDIT</th>
             <th class="text-right">SALDO</th>
           </tr>
         </thead>
@@ -218,6 +217,9 @@ const {
             </td>
             <td>{{ account.group }}</td>
             <td class="text-right">
+              {{ money(account.beginningBalance) }}
+            </td>
+            <td class="text-right">
               {{ account.debit ? money(account.debit) : "—" }}
             </td>
             <td class="text-right">
@@ -232,8 +234,7 @@ const {
             </td>
           </tr>
         </tbody>
-      </table>
-    </div>
+    </DataTable>
   </section>
   <section
     class="mt-5 overflow-hidden rounded-xl border border-slate-200/80 bg-white">
@@ -241,11 +242,11 @@ const {
       <h2 class="text-[13px] font-semibold">
         Debiteuren- en crediteurenboek
       </h2>
-      <p class="mt-1 text-[10px] text-slate-400">
+      <p class="mt-1 text-xs text-slate-400">
         Open saldo per klant of leverancier, gekoppeld aan rekening 1300
         of 1400
       </p>
-      <div class="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[10px]">
+      <div class="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs">
         <span class="text-slate-500"
           >Te ontvangen
           <strong class="ml-1 text-slate-800">{{
@@ -260,8 +261,7 @@ const {
         >
       </div>
     </div>
-    <div class="overflow-x-auto">
-      <table class="w-full min-w-[650px] text-left">
+    <DataTable table-class="min-w-[650px]">
         <thead>
           <tr class="table-head">
             <th>EXTERNE</th>
@@ -317,10 +317,9 @@ const {
             </td>
           </tr>
         </tbody>
-      </table>
-    </div>
+    </DataTable>
   </section>
-  <p class="mt-4 flex items-center gap-1.5 text-[10px] text-slate-400">
+  <p class="mt-4 flex items-center gap-1.5 text-xs text-slate-400">
     <CircleHelp :size="13" /> Dit transactiescherm gebruikt
     voorbeeldboekingen en een beperkt voorbeeldrekeningschema.
   </p>

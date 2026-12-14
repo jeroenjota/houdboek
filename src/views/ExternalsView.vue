@@ -1,5 +1,6 @@
 <script setup>
 import { inject } from "vue";
+import DataTable from "../components/DataTable.vue";
 import {
   Plus,
 } from "@lucide/vue";
@@ -16,7 +17,7 @@ const {
 <template>
   <div class="mb-7 flex flex-wrap items-end justify-between gap-4">
     <div>
-      <p class="mb-1.5 text-[11px] font-medium text-slate-400">
+      <p class="mb-1.5 text-xs font-medium text-slate-400">
         RELATIES
       </p>
       <h1 class="text-[27px] font-semibold tracking-[-1.1px]">
@@ -28,7 +29,7 @@ const {
       </p>
     </div>
     <button
-      class="primary-button flex h-10 items-center gap-2 rounded-lg px-4 text-[12px] font-semibold text-white"
+      class="primary-button flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-semibold text-(--color-surface)"
       @click="
         externalFormError = '';
         showExternalModal = true;
@@ -39,22 +40,22 @@ const {
   <div class="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
     <div
       class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-      <p class="text-[11px] text-slate-500">Klanten / debiteuren</p>
+      <p class="text-xs text-slate-500">Klanten / debiteuren</p>
       <p class="mt-3 text-[22px] font-semibold">
         {{ customerCount }}
-        <span class="text-[12px] font-normal text-slate-400"
+        <span class="text-xs font-normal text-slate-400"
           >relaties</span
         >
       </p>
     </div>
     <div
       class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-      <p class="text-[11px] text-slate-500">
+      <p class="text-xs text-slate-500">
         Leveranciers / crediteuren
       </p>
       <p class="mt-3 text-[22px] font-semibold">
         {{ supplierCount }}
-        <span class="text-[12px] font-normal text-slate-400"
+        <span class="text-xs font-normal text-slate-400"
           >relaties</span
         >
       </p>
@@ -64,13 +65,12 @@ const {
     class="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
     <div class="border-b border-slate-100 px-5 py-4">
       <h2 class="text-[13px] font-semibold">Relatiebeheer</h2>
-      <p class="mt-1 text-[10px] text-slate-400">
+      <p class="mt-1 text-xs text-slate-400">
         Deze lijst wordt gebruikt bij boekingen op Debiteuren en
         Crediteuren.
       </p>
     </div>
-    <div class="overflow-x-auto">
-      <table class="min-w-175 w-full text-left">
+    <DataTable table-class="min-w-175">
         <thead>
           <tr class="table-head">
             <th>NAAM</th>
@@ -116,7 +116,6 @@ const {
             </td>
           </tr>
         </tbody>
-      </table>
-    </div>
+    </DataTable>
   </section>
 </template>

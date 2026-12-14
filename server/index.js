@@ -22,8 +22,8 @@ async function seedAccounts(connection) {
   for (const account of dutchLedgerAccounts) {
     await connection.execute(
       `INSERT INTO grootboekrekeningen
-       (rekeningcode, naam, categorie, normale_zijde, externe_verplicht, actief)
-       VALUES (?, ?, ?, ?, ?, 1)`,
+       (rekeningcode, naam, categorie, normale_zijde, groep, externe_verplicht, actief)
+       VALUES (?, ?, ?, ?, ?, ?, 1)`,
       account,
     );
   }
@@ -113,7 +113,7 @@ app.get("/api/startgegevens", asyncRoute(async (_req, res) => {
   try {
     await seedAccounts(connection);
     const [grootboekrekeningen] = await connection.query(
-      "SELECT id, rekeningcode, naam, categorie, normale_zijde, externe_verplicht FROM grootboekrekeningen WHERE actief = 1 ORDER BY rekeningcode",
+      "SELECT id, rekeningcode, naam, categorie, normale_zijde, groep, externe_verplicht, beginstand FROM grootboekrekeningen WHERE actief = 1 ORDER BY rekeningcode",
     );
     const [externen] = await connection.query(
       "SELECT id, naam, relatietype, contactpersoon, emailadres FROM externen WHERE actief = 1 ORDER BY naam",
@@ -156,6 +156,7 @@ app.patch("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
     categorie,
     normale_zijde,
     externe_verplicht,
+    beginstand,
   } = req.body;
   const code = typeof rekeningcode === "string" ? rekeningcode.trim() : "";
   const accountName = typeof naam === "string" ? naam.trim() : "";
@@ -163,6 +164,11 @@ app.patch("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
     typeof externe_verplicht === "boolean" ||
     externe_verplicht === 0 ||
     externe_verplicht === 1;
+  const beginstandIsValid =
+    typeof beginstand === "number" &&
+    Number.isFinite(beginstand) &&
+    Math.abs(beginstand) <= 9999999999999.99 &&
+    Math.abs(beginstand * 100 - Math.round(beginstand * 100)) < 0.000001;
   if (!Number.isSafeInteger(id) || id < 1) {
     return res.status(400).json({ fout: "Ongeldig rekeningnummer." });
   }
@@ -172,16 +178,38 @@ app.patch("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
   if (!["BALANS", "W&V"].includes(categorie)) {
     return res.status(400).json({ fout: "Ongeldige categorie." });
   }
-  if (!["debit", "credit"].includes(normale_zijde) || !requiredIsValid) {
+  if (
+    !["debit", "credit"].includes(normale_zijde) ||
+    !requiredIsValid ||
+    !beginstandIsValid
+  ) {
     return res.status(400).json({ fout: "Ongeldige rekeninginstellingen." });
   }
+
+  const groep =
+    categorie === "BALANS"
+      ? normale_zijde === "debit"
+        ? "Activa"
+        : "Passiva"
+      : normale_zijde === "debit"
+        ? "Kosten"
+        : "Opbrengsten";
 
   try {
     await pool.execute(
       `UPDATE grootboekrekeningen
-       SET rekeningcode = ?, naam = ?, categorie = ?, normale_zijde = ?, externe_verplicht = ?
+       SET rekeningcode = ?, naam = ?, categorie = ?, normale_zijde = ?, groep = ?, externe_verplicht = ?, beginstand = ?
        WHERE id = ?`,
-      [code, accountName, categorie, normale_zijde, Number(externe_verplicht), id],
+      [
+        code,
+        accountName,
+        categorie,
+        normale_zijde,
+        groep,
+        Number(externe_verplicht),
+        beginstand,
+        id,
+      ],
     );
   } catch (error) {
     if (error.code === "ER_DUP_ENTRY") {
@@ -191,12 +219,58 @@ app.patch("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
   }
 
   const [rows] = await pool.query(
-    `SELECT id, rekeningcode, naam, categorie, normale_zijde, externe_verplicht
+    `SELECT id, rekeningcode, naam, categorie, normale_zijde, groep, externe_verplicht, beginstand
      FROM grootboekrekeningen WHERE id = ?`,
     [id],
   );
   if (!rows.length) return res.status(404).json({ fout: "Grootboekrekening niet gevonden." });
   res.json(rows[0]);
+}));
+
+app.delete("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return res.status(400).json({ fout: "Ongeldig rekeningnummer." });
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [accounts] = await connection.query(
+      "SELECT id FROM grootboekrekeningen WHERE id = ? AND actief = 1 FOR UPDATE",
+      [id],
+    );
+    if (!accounts.length) {
+      await connection.rollback();
+      return res.status(404).json({ fout: "Grootboekrekening niet gevonden." });
+    }
+
+    const [[{ gebruikt }]] = await connection.query(
+      `SELECT (
+         EXISTS(SELECT 1 FROM factuurregels WHERE grootboekrekening_id = ?)
+         OR EXISTS(SELECT 1 FROM journaalregels WHERE grootboekrekening_id = ?)
+       ) AS gebruikt`,
+      [id, id],
+    );
+    if (gebruikt) {
+      await connection.rollback();
+      return res.status(409).json({
+        fout: "Deze rekening is gebruikt in factuur- of journaalregels en kan niet worden verwijderd.",
+      });
+    }
+
+    await connection.execute(
+      "UPDATE grootboekrekeningen SET actief = 0 WHERE id = ?",
+      [id],
+    );
+    await connection.commit();
+    res.status(204).end();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }));
 
 app.get("/api/externen", asyncRoute(async (_req, res) => {
@@ -271,7 +345,7 @@ app.post("/api/facturen", asyncRoute(async (req, res) => {
     for (let index = 0; index < regels.length; index += 1) {
       const regel = regels[index];
       const [rekeningen] = await connection.query(
-        "SELECT id FROM grootboekrekeningen WHERE rekeningcode = ? LIMIT 1",
+        "SELECT id FROM grootboekrekeningen WHERE rekeningcode = ? AND actief = 1 LIMIT 1",
         [regel.rekeningcode || "4000"],
       );
       if (!rekeningen.length) throw new Error(`Grootboekrekening ${regel.rekeningcode} bestaat niet.`);
@@ -314,7 +388,7 @@ app.post("/api/journaalposten", asyncRoute(async (req, res) => {
     for (let index = 0; index < regels.length; index += 1) {
       const regel = regels[index];
       const [rekeningen] = await connection.query(
-        "SELECT id FROM grootboekrekeningen WHERE rekeningcode = ? LIMIT 1",
+        "SELECT id FROM grootboekrekeningen WHERE rekeningcode = ? AND actief = 1 LIMIT 1",
         [regel.rekeningcode],
       );
       if (!rekeningen.length) throw new Error(`Grootboekrekening ${regel.rekeningcode} bestaat niet.`);

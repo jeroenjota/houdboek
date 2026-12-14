@@ -29,7 +29,7 @@ const {
 <template>
   <div class="mb-7 flex flex-wrap items-end justify-between gap-4">
     <div>
-      <p class="mb-1.5 text-[11px] font-medium text-slate-400">
+      <p class="mb-1.5 text-xs font-medium text-slate-400">
         {{ todayLabel }}
       </p>
       <h1 class="text-[27px] font-semibold tracking-[-1.1px]">
@@ -40,7 +40,7 @@ const {
       </p>
     </div>
     <button
-      class="primary-button flex h-10 items-center gap-2 rounded-lg px-4 text-[12px] font-semibold text-white transition hover:bg-[#18392f]"
+      class="primary-button text-(--color-surface) hover:bg-(--color-hover) flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-semibold transition"
       @click="
         resetInvoiceForm();
         showInvoiceModal = true;
@@ -54,7 +54,7 @@ const {
     <article
       class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
       <div class="mb-5 flex items-center justify-between">
-        <span class="text-[11px] font-medium text-slate-500"
+        <span class="text-xs font-medium text-slate-500"
           >Omzet dit jaar</span
         >
         <span class="stat-icon bg-[#edf4ee] text-[#52715a]"
@@ -66,16 +66,16 @@ const {
           >€ 42.680</span
         >
         <span
-          class="mb-1 rounded-full bg-[#edf5ee] px-2 py-1 text-[10px] font-medium text-[#477352]"
+          class="mb-1 rounded-full bg-[#edf5ee] px-2 py-1 text-xs font-medium text-[#477352]"
           >+12,8%</span
         >
       </div>
-      <p class="mt-1.5 text-[10px] text-slate-400">vs. vorig jaar</p>
+      <p class="mt-1.5 text-xs text-slate-400">vs. vorig jaar</p>
     </article>
     <article
       class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
       <div class="mb-5 flex items-center justify-between">
-        <span class="text-[11px] font-medium text-slate-500"
+        <span class="text-xs font-medium text-slate-500"
           >Nog te ontvangen</span
         >
         <span class="stat-icon bg-[#f8f1e7] text-[#a47b3f]"
@@ -86,18 +86,18 @@ const {
         <span class="text-[23px] font-semibold tracking-[-1px]">{{
           money(openAmount)
         }}</span>
-        <span class="mb-1 text-[10px] font-medium text-slate-400"
+        <span class="mb-1 text-xs font-medium text-slate-400"
           >3 facturen</span
         >
       </div>
-      <p class="mt-1.5 text-[10px] text-slate-400">
+      <p class="mt-1.5 text-xs text-slate-400">
         waarvan 1 over de datum
       </p>
     </article>
     <article
       class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
       <div class="mb-5 flex items-center justify-between">
-        <span class="text-[11px] font-medium text-slate-500"
+        <span class="text-xs font-medium text-slate-500"
           >Uitgaven deze maand</span
         >
         <span class="stat-icon bg-[#f4eeee] text-[#a46f6a]"
@@ -109,16 +109,16 @@ const {
           >€ 1.284</span
         >
         <span
-          class="mb-1 rounded-full bg-[#f6efed] px-2 py-1 text-[10px] font-medium text-[#9b6b61]"
+          class="mb-1 rounded-full bg-[#f6efed] px-2 py-1 text-xs font-medium text-[#9b6b61]"
           >−4,2%</span
         >
       </div>
-      <p class="mt-1.5 text-[10px] text-slate-400">vs. vorige maand</p>
+      <p class="mt-1.5 text-xs text-slate-400">vs. vorige maand</p>
     </article>
     <article
       class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
       <div class="mb-5 flex items-center justify-between">
-        <span class="text-[11px] font-medium text-slate-500"
+        <span class="text-xs font-medium text-slate-500"
           >Btw-reservering</span
         >
         <span class="stat-icon bg-[#eeeff7] text-[#6e709d]"
@@ -129,11 +129,11 @@ const {
         <span class="text-[23px] font-semibold tracking-[-1px]"
           >€ 2.946</span
         >
-        <span class="mb-1 text-[10px] font-medium text-slate-400"
+        <span class="mb-1 text-xs font-medium text-slate-400"
           >Q4 2026</span
         >
       </div>
-      <p class="mt-1.5 text-[10px] text-slate-400">
+      <p class="mt-1.5 text-xs text-slate-400">
         aangifte voor 31 jan 2027
       </p>
     </article>
@@ -147,25 +147,25 @@ const {
           <h2 class="text-[13px] font-semibold">
             Inkomsten & uitgaven
           </h2>
-          <p class="mt-1 text-[10px] text-slate-400">
+          <p class="mt-1 text-xs text-slate-400">
             Je cashflow over de afgelopen 6 maanden
           </p>
         </div>
         <button
-          class="flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-[10px] font-medium text-slate-600"
+          class="flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600"
           @click="notify('Overzicht van de laatste 6 maanden.')">
           Dit halfjaar <ChevronDown :size="12" />
         </button>
       </div>
       <div
-        class="mb-4 flex items-center gap-4 text-[10px] text-slate-500">
+        class="mb-4 flex items-center gap-4 text-xs text-slate-500">
         <span class="flex items-center gap-1.5"
           ><i class="legend-dot bg-[#486b54]"></i>Inkomsten</span
         >
         <span class="flex items-center gap-1.5"
           ><i class="legend-dot bg-[#d9e2d9]"></i>Uitgaven</span
         >
-        <span class="ml-auto text-[11px] font-semibold text-slate-800"
+        <span class="ml-auto text-xs font-semibold text-slate-800"
           >€ 24.860
           <span class="font-normal text-slate-400">netto</span></span
         >
@@ -223,12 +223,12 @@ const {
       <div class="mb-4 flex items-start justify-between">
         <div>
           <h2 class="text-[13px] font-semibold">Facturen</h2>
-          <p class="mt-1 text-[10px] text-slate-400">
+          <p class="mt-1 text-xs text-slate-400">
             Je recente facturen
           </p>
         </div>
         <button
-          class="text-[10px] font-semibold text-[#507258] hover:text-[#284936]"
+          class="hover:text-(--color-primary) hover:bg-(--color-hover) text-xs font-semibold text-[#507258]"
           @click="navigate('Facturen')">
           Alles bekijken <ArrowRight :size="12" class="ml-0.5 inline" />
         </button>
@@ -237,20 +237,20 @@ const {
         <div
           v-for="invoice in invoices.slice(0, 4)"
           :key="invoice.number"
-          class="flex items-center gap-3 py-[11px] first:pt-1">
+          class="py-xs flex items-center gap-3 first:pt-1">
           <span class="avatar" :class="`avatar-${invoice.color}`">{{
             invoice.initials
           }}</span>
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-[11px] font-semibold">{{
+            <span class="block truncate text-xs font-semibold">{{
               invoice.customer
             }}</span>
-            <span class="mt-0.5 block text-[10px] text-slate-400"
+            <span class="mt-0.5 block text-xs text-slate-400"
               >{{ invoice.number }} · {{ invoice.due }}</span
             >
           </span>
           <span class="text-right">
-            <span class="block text-[11px] font-semibold">{{
+            <span class="block text-xs font-semibold">{{
               money(invoice.amount)
             }}</span>
             <span
@@ -271,7 +271,7 @@ const {
         </div>
       </div>
       <button
-        class="mt-3 flex w-full items-center justify-center gap-1.5 border-t border-slate-100 pt-3 text-[10px] font-medium text-slate-500 hover:text-slate-800"
+        class="hover:text-(--color-primary) mt-3 flex w-full items-center justify-center gap-1.5 border-t border-slate-100 pt-3 text-xs font-medium text-slate-500"
         @click="navigate('Facturen')">
         Bekijk alle facturen <ArrowRight :size="12" />
       </button>
@@ -284,12 +284,12 @@ const {
       <div class="mb-4 flex items-start justify-between">
         <div>
           <h2 class="text-[13px] font-semibold">Recente transacties</h2>
-          <p class="mt-1 text-[10px] text-slate-400">
+          <p class="mt-1 text-xs text-slate-400">
             Wat er binnenkomt en uitgaat
           </p>
         </div>
         <button
-          class="text-[10px] font-semibold text-[#507258] hover:text-[#284936]"
+          class="text-(--color-primary) hover:text-(--color-hover) text-xs font-semibold"
           @click="navigate('Bank')">
           Naar bank <ArrowRight :size="12" class="ml-0.5 inline" />
         </button>
@@ -297,12 +297,12 @@ const {
       <div
         v-if="!connected"
         class="mb-4 flex items-center justify-between gap-3 rounded-lg border border-dashed border-slate-200 bg-[#fbfcfa] px-4 py-3">
-        <span class="flex items-center gap-2 text-[11px] text-slate-500"
+        <span class="flex items-center gap-2 text-xs text-slate-500"
           ><Landmark :size="15" class="text-[#6b876d]" />Koppel je bank
           voor actueel inzicht</span
         >
         <button
-          class="shrink-0 text-[10px] font-semibold text-[#507258]"
+          class="shrink-0 text-xs font-semibold text-[#507258]"
           @click="navigate('Bank')">
           Bank koppelen <ArrowRight :size="11" class="ml-1 inline" />
         </button>
@@ -318,16 +318,16 @@ const {
             >{{ transaction.icon }}</span
           >
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-[11px] font-medium">{{
+            <span class="block truncate text-xs font-medium">{{
               transaction.title
             }}</span>
             <span
-              class="mt-0.5 block truncate text-[10px] text-slate-400"
+              class="mt-0.5 block truncate text-xs text-slate-400"
               >{{ transaction.detail }}</span
             >
           </span>
           <span
-            class="text-[11px] font-semibold"
+            class="text-xs font-semibold"
             :class="
               transaction.amount > 0
                 ? 'text-[#4d7457]'
@@ -350,8 +350,8 @@ const {
           ><FileCheck2 :size="16"
         /></span>
         <div>
-          <h2 class="text-[12px] font-semibold">Even opletten</h2>
-          <p class="mt-1 text-[10px] leading-relaxed text-slate-500">
+          <h2 class="text-xs font-semibold">Even opletten</h2>
+          <p class="mt-1 text-xs leading-relaxed text-slate-500">
             Je btw-aangifte voor Q4 komt eraan. Je hebt nog tot 31
             januari 2027.
           </p>
@@ -359,13 +359,13 @@ const {
       </div>
       <div
         class="mt-4 flex items-center justify-between border-t border-[#eae3d7] pt-3">
-        <span class="text-[10px] text-slate-500"
+        <span class="text-xs text-slate-500"
           >Geschatte btw-afdracht</span
         >
-        <span class="text-[12px] font-semibold">€ 2.946</span>
+        <span class="text-xs font-semibold">€ 2.946</span>
       </div>
       <button
-        class="mt-3 text-[10px] font-semibold text-[#8b7049]"
+        class="mt-3 text-xs font-semibold text-[#8b7049]"
         @click="navigate('Rapportages')">
         Bekijk btw-overzicht
         <ArrowRight :size="12" class="ml-0.5 inline" />

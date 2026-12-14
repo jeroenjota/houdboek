@@ -74,7 +74,7 @@ async function saveDetails() {
 
 <template>
   <div class="mb-7">
-    <p class="mb-1.5 text-[11px] font-medium text-slate-400">INSTELLINGEN</p>
+    <p class="mb-1.5 text-xs font-medium text-slate-400">INSTELLINGEN</p>
     <h1 class="text-[27px] font-semibold tracking-[-1.1px]">
       Bedrijfsgegevens
     </h1>
@@ -95,7 +95,7 @@ async function saveDetails() {
         </span>
         <div>
           <h2 class="text-[13px] font-semibold">Bedrijf</h2>
-          <p class="mt-0.5 text-[11px] text-slate-500">
+          <p class="mt-0.5 text-xs text-slate-500">
             Naam en officiële registraties
           </p>
         </div>
@@ -138,7 +138,7 @@ async function saveDetails() {
 
     <section class="rounded-xl border border-slate-200/80 bg-white p-5 sm:p-6">
       <h2 class="text-[13px] font-semibold">Bedrijfslogo</h2>
-      <p class="mt-1 text-[11px] text-slate-500">
+      <p class="mt-1 text-xs text-slate-500">
         Logo voor facturen en rapportages. PNG, JPG of WebP, maximaal 1 MB.
       </p>
       <div class="mt-4 flex flex-wrap items-center gap-4">
@@ -149,11 +149,11 @@ async function saveDetails() {
             :src="form.bedrijfslogo"
             alt="Voorbeeld van het bedrijfslogo"
             class="max-h-full max-w-full object-contain" />
-          <span v-else class="text-[11px] text-slate-400">Geen logo ingesteld</span>
+          <span v-else class="text-xs text-slate-400">Geen logo ingesteld</span>
         </div>
         <div class="flex items-center gap-2">
           <label
-            class="inline-flex h-9 cursor-pointer items-center rounded-lg border border-slate-200 px-3 text-[11px] font-medium text-slate-600 hover:bg-slate-50">
+            class="inline-flex h-9 cursor-pointer items-center rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:bg-(--color-hover)">
             {{ readingLogo ? "Logo lezen..." : "Logo kiezen" }}
             <input
               class="sr-only"
@@ -165,7 +165,7 @@ async function saveDetails() {
           <button
             v-if="form.bedrijfslogo"
             type="button"
-            class="h-9 rounded-lg px-3 text-[11px] font-medium text-slate-500 hover:bg-slate-50"
+            class="h-9 rounded-lg px-3 text-xs font-medium text-slate-500 hover:bg-(--color-hover)"
             @click="
               form.bedrijfslogo = null;
               dirty = true;
@@ -265,25 +265,25 @@ async function saveDetails() {
 
     <p
       v-if="companyDetailsLoadError"
-      class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-[11px] font-medium text-[#a46e48]">
+      class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48]">
       Bedrijfsgegevens konden niet worden geladen:
       {{ companyDetailsLoadError }} Voer zo nodig migratie
       <code>002_bedrijfsgegevens.sql</code> uit.
     </p>
     <p
       v-if="formError"
-      class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-[11px] font-medium text-[#a46e48]">
+      class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48]">
       {{ formError }}
     </p>
 
     <div class="flex items-center justify-between gap-4">
-      <p v-if="companyDetailsLoading" class="text-[11px] text-slate-400">
+      <p v-if="companyDetailsLoading" class="text-xs text-slate-400">
         Gegevens laden...
       </p>
       <span v-else></span>
       <button
         type="submit"
-        class="primary-button h-10 rounded-lg px-4 text-[11px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
+        class="primary-button h-10 rounded-lg px-4 text-xs font-semibold text-(--color-surface) disabled:cursor-not-allowed disabled:opacity-60"
         :disabled="saving || readingLogo || companyDetailsLoading">
         {{ saving ? "Opslaan..." : "Bedrijfsgegevens opslaan" }}
       </button>

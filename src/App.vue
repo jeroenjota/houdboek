@@ -35,7 +35,7 @@ const navigate = (label) => {
     Facturen: "/facturen",
     Bank: "/bank",
     Transacties: "/transacties",
-    Grootboekrekeningen: "/grootboekrekeningen",
+    Grootboek: "/grootboekrekeningen",
     Externen: "/klanten",
     Rapportages: "/rapportages",
     Instellingen: "/instellingen",
@@ -159,8 +159,8 @@ const navItems = [
   { label: "Overzicht", icon: LayoutDashboard },
   { label: "Facturen", icon: FileText },
   { label: "Bank", icon: Landmark },
-  { label: "Transacties", icon: BookOpen },
-  { label: "Grootboekrekeningen", icon: BookOpen },
+  { label: "Transacties", icon: FilePlus2 },
+  { label: "Grootboek", icon: BookOpen },
   { label: "Externen", icon: UsersRound },
   { label: "Rapportages", icon: ArrowUpRight },
 ];
@@ -264,7 +264,15 @@ const accountTotals = computed(() =>
       },
       { debit: 0, credit: 0 },
     );
-    return { ...account, ...totals, balance: totals.debit - totals.credit };
+    const openingBalance =
+      account.normalSide === "debit"
+        ? account.beginningBalance
+        : -account.beginningBalance;
+    return {
+      ...account,
+      ...totals,
+      balance: totals.debit - totals.credit + openingBalance,
+    };
   }),
 );
 const customerCount = computed(
@@ -1070,8 +1078,10 @@ function mapLedgerAccount(account) {
     code: account.rekeningcode,
     name: account.naam,
     category: account.categorie,
+    categoryLabel: account.categorie === "BALANS" ? "Balans" : "Winst & verlies",
     normalSide: account.normale_zijde,
-    group: account.categorie === "BALANS" ? "Balans" : "Winst & verlies",
+    beginningBalance: Number(account.beginstand ?? 0),
+    group: account.groep,
     externalType,
     externalRequired: Boolean(account.externe_verplicht),
     vatDirection: name.includes("OPBRENGST") || name.includes("OMZET")
@@ -1091,12 +1101,21 @@ async function updateLedgerAccount(account) {
       categorie: account.category,
       normale_zijde: account.normalSide,
       externe_verplicht: account.externalRequired,
+      beginstand: account.beginningBalance,
     }),
   });
   const index = ledgerAccounts.findIndex((item) => item.id === saved.id);
   if (index < 0) throw new Error("Grootboekrekening niet meer beschikbaar.");
   ledgerAccounts.splice(index, 1, mapLedgerAccount(saved));
   notify("Grootboekrekening bijgewerkt.");
+}
+
+async function removeLedgerAccount(id) {
+  await apiRequest(`/grootboekrekeningen/${id}`, { method: "DELETE" });
+  const index = ledgerAccounts.findIndex((account) => account.id === id);
+  if (index < 0) throw new Error("Grootboekrekening niet meer beschikbaar.");
+  ledgerAccounts.splice(index, 1);
+  notify("Grootboekrekening verwijderd.");
 }
 
 async function updateCompanyDetails(details) {
@@ -1250,6 +1269,7 @@ provide("bookkeeping", {
   transactions,
   ledgerAccounts,
   updateLedgerAccount,
+  removeLedgerAccount,
   salesAccounts,
   externen,
   ledgerEntries,
@@ -1304,20 +1324,20 @@ provide("bookkeeping", {
 </script>
 
 <template>
-  <div class="app-shell min-h-screen bg-[#f7f8f6] text-slate-900">
+  <div class="app-shell bg-(--color-background) text-(--color-surface) min-h-screen">
     <aside
-      class="sidebar w-62 fixed inset-y-0 left-0 z-30 flex flex-col border-r border-slate-200/80 bg-white"
+      class="sidebar w-62 border-slate-200/80bg-[var(--color-background)] fixed inset-y-0 left-0 z-30 flex flex-col border-r"
       :class="{ 'mobile-open': mobileMenuOpen }">
       <a
         class="brand flex items-center gap-3 px-6 pt-7"
         href="#"
         @click.prevent="navigate('Overzicht')">
         <span
-          class="brand-mark flex h-9 w-9 items-center justify-center rounded-xl bg-[#1f4539] text-white">
+          class="brand-mark text-(--color-surface) flex h-9 w-9 items-center justify-center rounded-xl bg-[#1f4539]">
           <Wallet :size="19" :stroke-width="1.8" />
         </span>
         <span class="text-[19px] font-semibold tracking-[-0.7px]"
-          >houdboek<span class="text-[#82a18e]">.</span></span
+          >HoudBoek<span class="text-(--color-surface)">.</span></span
         >
       </a>
       <button
@@ -1329,52 +1349,49 @@ provide("bookkeeping", {
       </button>
 
       <button
-        class="company-switch mx-4 mt-8 flex items-center gap-3 rounded-xl border border-slate-200 px-3 py-3 text-left hover:bg-slate-50">
+        class="company-switch hover:bg-(--color-hover) mx-4 mt-8 flex items-center gap-3 rounded-xl border border-slate-200 px-3 py-3 text-left">
         <span
           class="flex h-9 w-9 items-center justify-center rounded-lg bg-[#edf4ee] text-xs font-semibold text-[#456752]"
           >{{ companyInitials }}</span
         >
         <span class="min-w-0 flex-1">
-          <span class="block truncate text-[12px] font-semibold"
+          <span class="block truncate text-xl font-semibold"
             >{{ companyDetails.bedrijfsnaam || "Mijn boekhouding" }}</span
           >
-          <span class="mt-0.5 block text-[11px] text-slate-500"
-            >Bedrijfsgegevens</span
-          >
+
         </span>
-        <ChevronDown :size="15" class="text-slate-400" />
       </button>
 
       <div
-        class="px-6 pb-2 pt-8 text-[10px] font-semibold uppercase tracking-[1.4px] text-slate-400">
+        class="text-(--color-surface) px-6 pb-2 pt-8 text-xl font-semibold uppercase tracking-[1.4px]">
         Werkruimte
       </div>
       <nav class="space-y-1 px-3">
         <button
           v-for="item in navItems"
           :key="item.label"
-          class="nav-item flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] transition"
+          class="nav-item flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-lg transition"
           :class="
             activePage === item.label
               ? 'nav-active font-semibold'
-              : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+              : 'text-(--color-surface) hover:bg-(--color-hover) hover:text-(--color-surface)'
           "
           @click="
             navigate(item.label);
             mobileMenuOpen = false;
           ">
-          <component :is="item.icon" :size="17" :stroke-width="1.8" />
+          <component :is="item.icon" :size="24" :stroke-width="1.8" />
           <span class="flex-1">{{ item.label }}</span>
           <span
             v-if="item.count"
-            class="rounded-md bg-[#f1f3f1] px-1.5 py-0.5 text-[10px] text-slate-500"
+            class="text-(--color-surface) rounded-md bg-[#f1f3f1] px-1.5 py-0.5 text-xs"
             >{{ item.count }}</span
           >
         </button>
       </nav>
 
       <div
-        class="px-6 pb-2 pt-8 text-[10px] font-semibold uppercase tracking-[1.4px] text-slate-400">
+        class="text-(--color-surface) px-6 pb-2 pt-8 text-xl font-semibold uppercase tracking-[1.4px]">
         Beheer
       </div>
       <nav class="space-y-1 px-3">
@@ -1384,7 +1401,7 @@ provide("bookkeeping", {
             { label: 'Hulp & support', icon: CircleHelp },
           ]"
           :key="item.label"
-          class="nav-item flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+          class="nav-item text-(--color-surface) hover:text-(--color-surface) hover:bg-(--color-hover) flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-lg transition"
           @click="
             navigate(item.label);
             mobileMenuOpen = false;
@@ -1394,58 +1411,58 @@ provide("bookkeeping", {
         </button>
       </nav>
 
-      <div class="mt-auto p-4">
-        <div class="rounded-xl bg-[#f2f5f0] p-4">
+      <div class="border-(--color-border) m-auto rounded-2xl border p-2">
+        <div class="bg-(--color-background) rounded-xl p-4">
           <div
             class="mb-2 flex h-8 w-8 items-center justify-center rounded-lg bg-white text-[#53765b]">
             <Sparkles :size="16" />
           </div>
-          <p class="text-[12px] font-semibold">Boekhouden, maar dan rustig.</p>
-          <p class="mt-1 text-[11px] leading-[1.55] text-slate-500">
+          <p class="text-xs font-semibold">Boekhouden, maar dan rustig.</p>
+          <p class="text-(--color-surface) mt-1 text-xs leading-[1.55]">
             Alles op één plek. Zonder gedoe.
           </p>
           <button
-            class="mt-3 text-[11px] font-semibold text-[#456752]"
+            class="mt-3 text-xs font-semibold text-[#456752]"
             @click="notify('Je gebruikt de Houdboek demo.')">
             Ontdek Houdboek <ArrowRight :size="12" class="ml-1 inline" />
           </button>
         </div>
         <div class="mt-4 flex items-center gap-3 px-2">
           <span
-            class="flex h-8 w-8 items-center justify-center rounded-full bg-[#ece7df] text-[10px] font-semibold text-[#665d52]"
+            class="flex h-8 w-8 items-center justify-center rounded-full bg-[#ece7df] text-xs font-semibold text-[#665d52]"
             >JD</span
           >
           <span class="min-w-0 flex-1">
-            <span class="block text-[11px] font-semibold">{{
+            <span class="block text-xs font-semibold">{{
               companyDetails.bedrijfsnaam || "Bedrijfsnaam"
             }}</span>
-            <span class="block text-[10px] text-slate-500"
+            <span class="text-(--color-surface) block text-xs"
               >j***@voorbeeld.nl</span
             >
           </span>
-          <MoreHorizontal :size="17" class="text-slate-400" />
+          <MoreHorizontal :size="17" class="text-(--color-surface)" />
         </div>
       </div>
     </aside>
 
     <main class="main-content pl-62 min-h-screen">
       <header
-        class="topbar h-17 sticky top-0 z-20 flex items-center justify-between border-b border-slate-200/80 bg-[#f7f8f6]/95 px-9 backdrop-blur">
-        <div class="flex items-center gap-2 text-[12px] text-slate-400">
+        class="topbar h-17 bg-(--color-background) sticky top-0 z-20 flex items-center justify-between border-b border-slate-200/80 px-9 backdrop-blur">
+        <div class="text-(--color-surface) flex items-center gap-2 text-lg">
           <span>{{ companyDetails.bedrijfsnaam || "Bedrijfsnaam" }}</span
           ><ChevronRight :size="13" /><span
-            class="font-medium text-slate-700"
+            class="text-(--color-surface) font-medium"
             >{{ activePage }}</span
           >
         </div>
         <div class="flex items-center gap-2">
           <button
-            class="hidden h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-[11px] font-medium text-slate-600 sm:flex"
+            class="text-(--color-surface) bg-(--color-background) border-(--color-border) hover:bg-(--color-hover) hidden h-9 items-center gap-2 rounded-lg border px-3 text-xs font-medium sm:flex"
             @click="downloadReport">
             <Download :size="14" /> Exporteren
           </button>
           <button
-            class="relative flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
+            class="text-(--color-surface) border-(--color-border) bg-(--color-background) hover:bg-(--color-hover) relative flex h-9 w-9 items-center justify-center rounded-lg border"
             aria-label="Meldingen"
             @click="notify('Je bent helemaal bij.')">
             <Bell :size="16" />
@@ -1453,13 +1470,13 @@ provide("bookkeeping", {
               class="top-1.75 absolute right-2 h-1.5 w-1.5 rounded-full bg-[#d58861] ring-2 ring-white"></span>
           </button>
           <span
-            class="ml-2 flex h-8 w-8 items-center justify-center rounded-full bg-[#ece7df] text-[10px] font-semibold text-[#665d52] sm:hidden"
+            class="ml-2 flex h-8 w-8 items-center justify-center rounded-full bg-[#ece7df] text-xs font-semibold text-[#665d52] sm:hidden"
             >JD</span
           >
         </div>
       </header>
 
-      <div class="max-w-332.5 mx-auto px-9 pb-12 pt-9">
+      <div class="mx-auto px-9 pb-2 pt-2">
         <RouterView />
       </div>
     </main>
@@ -1467,10 +1484,10 @@ provide("bookkeeping", {
     <Transition name="toast">
       <div
         v-if="toast"
-        class="toast-message fixed bottom-5 right-5 z-50 flex max-w-[calc(100vw-40px)] items-center gap-2 rounded-xl bg-[#243d31] px-4 py-3 text-[12px] font-medium text-white shadow-xl">
+        class="toast-message text-(--color-surface) fixed bottom-5 right-5 z-50 flex max-w-[calc(100vw-40px)] items-center gap-2 rounded-xl bg-[#243d31] px-4 py-3 text-xs font-medium shadow-xl">
         <Check :size="15" class="shrink-0 text-[#b8d0b9]" />{{ toast
         }}<button
-          class="ml-2 text-white/60 hover:text-white"
+          class="text-(--color-surface)/60 hover:text-(--color-primary) hover:bg-(--color-hover) ml-2"
           aria-label="Sluiten"
           @click="toast = ''">
           <X :size="14" />
@@ -1503,12 +1520,12 @@ provide("bookkeeping", {
                     : "Nieuwe grootboekboeking"
                 }}
               </h2>
-              <p class="mt-1 text-[11px] text-slate-500">
+              <p class="text-(--color-surface) mt-1 text-xs">
                 Boek debet en credit in balans.
               </p>
             </div>
             <button
-              class="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              class="text-(--color-surface) hover:bg-(--color-hover) rounded-lg p-1.5"
               aria-label="Sluiten"
               @click="showJournalModal = false">
               <X :size="17" />
@@ -1539,22 +1556,22 @@ provide("bookkeeping", {
               /></label>
               <label class="form-label sm:col-span-2"
                 >Referentie
-                <span class="font-normal text-slate-400">(optioneel)</span
+                <span class="text-(--color-surface) font-normal">(optioneel)</span
                 ><input
                   v-model="journalForm.reference"
                   class="form-input"
                   placeholder="Factuurnummer of bankreferentie"
               /></label>
             </div>
-            <div class="inline-flex rounded-lg bg-slate-100 p-1">
+            <div class="bg-(--color-hover) inline-flex rounded-lg p-1">
               <button
                 v-if="!editingBookNumber || journalMode === 'single'"
                 type="button"
-                class="rounded-md px-3 py-1.5 text-[10px] font-medium"
+                class="rounded-md px-3 py-1.5 text-xs font-medium"
                 :class="
                   journalMode === 'single'
-                    ? 'bg-white text-slate-800 shadow-sm'
-                    : 'text-slate-500'
+                    ? 'bg-white text-(--color-surface) shadow-xs'
+                    : 'text-(--color-surface)'
                 "
                 @click="
                   journalMode = 'single';
@@ -1564,11 +1581,11 @@ provide("bookkeeping", {
               </button>
               <button
                 type="button"
-                class="rounded-md px-3 py-1.5 text-[10px] font-medium"
+                class="rounded-md px-3 py-1.5 text-xs font-medium"
                 :class="
                   journalMode === 'split'
-                    ? 'bg-white text-slate-800 shadow-sm'
-                    : 'text-slate-500'
+                    ? 'bg-white text-(--color-surface) shadow-xs'
+                    : 'text-(--color-surface)'
                 "
                 @click="
                   journalMode = 'split';
@@ -1579,11 +1596,11 @@ provide("bookkeeping", {
             </div>
             <p
               v-if="journalMode === 'single'"
-              class="text-[10px] text-slate-500">
+              class="text-(--color-surface) text-xs">
               De btw wordt automatisch uitgesplitst naar Btw te vorderen of Btw
               af te dragen.
             </p>
-            <p v-else class="text-[10px] text-slate-500">
+            <p v-else class="text-(--color-surface) text-xs">
               In deze stand voer je btw- en andere splitsingen zelf als
               grootboekregels in; het btw-percentage wordt bij de boeking
               bewaard.
@@ -1685,22 +1702,22 @@ provide("bookkeeping", {
                 </select>
               </label>
               <div
-                class="flex items-center justify-between rounded-lg bg-[#f7f8f6] px-3.5 py-3 text-[10px] sm:col-span-2">
-                <span class="text-slate-500"
+                class="flex items-center justify-between rounded-lg bg-[#f7f8f6] px-3.5 py-3 text-xs sm:col-span-2">
+                <span class="text-(--color-surface)"
                   >Debet
-                  <strong class="ml-1 text-slate-800">{{
+                  <strong class="text-(--color-surface) ml-1">{{
                     money(draftDebits)
                   }}</strong></span
                 >
-                <span class="text-slate-500"
+                <span class="text-(--color-surface)"
                   >Credit
-                  <strong class="ml-1 text-slate-800">{{
+                  <strong class="text-(--color-surface) ml-1">{{
                     money(draftCredits)
                   }}</strong></span
                 >
-                <span class="text-slate-500"
+                <span class="text-(--color-surface)"
                   >BTW
-                  <strong class="ml-1 text-slate-800">{{
+                  <strong class="text-(--color-surface) ml-1">{{
                     money(draftVatAmount)
                   }}</strong></span
                 >
@@ -1763,7 +1780,7 @@ provide("bookkeeping", {
                             {{ party.name }}
                           </option>
                         </select>
-                        <span v-else class="px-2 text-[10px] text-slate-300"
+                        <span v-else class="text-(--color-surface) px-2 text-xs"
                           >—</span
                         >
                       </td>
@@ -1804,19 +1821,19 @@ provide("bookkeeping", {
               <div class="flex flex-wrap items-center justify-between gap-3">
                 <button
                   type="button"
-                  class="flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50"
+                  class="text-(--color-surface) hover:bg-(--color-hover) flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium"
                   @click="addJournalLine">
                   <Plus :size="13" /> Regel toevoegen
                 </button>
-                <div class="flex gap-5 text-[10px]">
-                  <span class="text-slate-500"
+                <div class="flex gap-5 text-xs">
+                  <span class="text-(--color-surface)"
                     >Debet
-                    <strong class="ml-1 text-slate-800">{{
+                    <strong class="text-(--color-surface) ml-1">{{
                       money(draftDebits)
                     }}</strong></span
-                  ><span class="text-slate-500"
+                  ><span class="text-(--color-surface)"
                     >Credit
-                    <strong class="ml-1 text-slate-800">{{
+                    <strong class="text-(--color-surface) ml-1">{{
                       money(draftCredits)
                     }}</strong></span
                   >
@@ -1825,19 +1842,19 @@ provide("bookkeeping", {
             </template>
             <p
               v-if="journalFormError"
-              class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-[10px] font-medium text-[#a46e48]">
+              class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48]">
               {{ journalFormError }}
             </p>
             <div class="flex justify-end gap-2 border-t border-slate-100 pt-4">
               <button
                 type="button"
-                class="h-9 rounded-lg border border-slate-200 px-3.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                class="text-(--color-surface) hover:bg-(--color-hover) h-9 rounded-lg border border-slate-200 px-3.5 text-xs font-medium"
                 @click="showJournalModal = false">
                 Annuleren
               </button>
               <button
                 type="submit"
-                class="primary-button flex h-9 items-center gap-2 rounded-lg px-3.5 text-[11px] font-semibold text-white">
+                class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold">
                 <Check :size="14" />
                 {{
                   editingBookNumber ? "Wijzigingen opslaan" : "Boeking opslaan"
@@ -1870,13 +1887,13 @@ provide("bookkeeping", {
                 class="mt-4 text-[17px] font-semibold">
                 Nieuwe klant of leverancier
               </h2>
-              <p class="mt-1 text-[11px] text-slate-500">
+              <p class="text-(--color-surface) mt-1 text-xs">
                 Daarna selecteer je deze bij Debiteuren- of
                 Crediteurenboekingen.
               </p>
             </div>
             <button
-              class="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              class="text-(--color-surface) hover:bg-(--color-hover) rounded-lg p-1.5"
               aria-label="Sluiten"
               @click="showExternalModal = false">
               <X :size="17" />
@@ -1900,7 +1917,7 @@ provide("bookkeeping", {
             </label>
             <label class="form-label"
               >E-mailadres
-              <span class="font-normal text-slate-400">(optioneel)</span
+              <span class="text-(--color-surface) font-normal">(optioneel)</span
               ><input
                 v-model="externalForm.email"
                 type="email"
@@ -1909,7 +1926,7 @@ provide("bookkeeping", {
             /></label>
             <label class="form-label"
               >Contactpersoon
-              <span class="font-normal text-slate-400">(optioneel)</span
+              <span class="text-(--color-surface) font-normal">(optioneel)</span
               ><input
                 v-model="externalForm.contact"
                 class="form-input"
@@ -1917,19 +1934,19 @@ provide("bookkeeping", {
             /></label>
             <p
               v-if="externalFormError"
-              class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-[10px] font-medium text-[#a46e48]">
+              class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48]">
               {{ externalFormError }}
             </p>
             <div class="flex justify-end gap-2 border-t border-slate-100 pt-4">
               <button
                 type="button"
-                class="h-9 rounded-lg border border-slate-200 px-3.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                class="text-(--color-surface) hover:bg-(--color-hover) h-9 rounded-lg border border-slate-200 px-3.5 text-xs font-medium"
                 @click="showExternalModal = false">
                 Annuleren
               </button>
               <button
                 type="submit"
-                class="primary-button flex h-9 items-center gap-2 rounded-lg px-3.5 text-[11px] font-semibold text-white">
+                class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold">
                 <Plus :size="14" /> Relatie toevoegen
               </button>
             </div>
@@ -1957,12 +1974,12 @@ provide("bookkeeping", {
               <h2 id="email-modal-title" class="mt-4 text-[17px] font-semibold">
                 Factuur mailen
               </h2>
-              <p class="mt-1 text-[11px] text-slate-500">
+              <p class="text-(--color-surface) mt-1 text-xs">
                 {{ emailInvoice.number }} · {{ money(emailInvoice.amount) }}
               </p>
             </div>
             <button
-              class="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              class="text-(--color-surface) hover:bg-(--color-hover) rounded-lg p-1.5"
               aria-label="Sluiten"
               @click="emailInvoice = null">
               <X :size="17" />
@@ -1977,15 +1994,15 @@ provide("bookkeeping", {
                 class="form-input"
                 placeholder="klant@bedrijf.nl"
             /></label>
-            <div class="rounded-lg border border-slate-100 bg-slate-50 p-3.5">
-              <p class="text-[10px] font-semibold text-slate-700">
+            <div class="bg-(--color-hover) rounded-lg border border-slate-100 p-3.5">
+              <p class="text-(--color-surface) text-xs font-semibold">
                 Voorbeeld e-mail
               </p>
-              <p class="mt-2 text-[10px] text-slate-500">
+              <p class="text-(--color-surface) mt-2 text-xs">
                 Onderwerp: Factuur {{ emailInvoice.number }} van
                 {{ companyDetails.bedrijfsnaam || "Bedrijfsnaam" }}
               </p>
-              <p class="mt-1 text-[10px] leading-relaxed text-slate-500">
+              <p class="text-(--color-surface) mt-1 text-xs leading-relaxed">
                 In deze demo wordt geen e-mail verstuurd. De factuur krijgt na
                 bevestigen de status ‘Verzonden’.
               </p>
@@ -1993,13 +2010,13 @@ provide("bookkeeping", {
             <div class="flex justify-end gap-2 border-t border-slate-100 pt-4">
               <button
                 type="button"
-                class="h-9 rounded-lg border border-slate-200 px-3.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                class="text-(--color-surface) hover:bg-(--color-hover) h-9 rounded-lg border border-slate-200 px-3.5 text-xs font-medium"
                 @click="emailInvoice = null">
                 Annuleren
               </button>
               <button
                 type="submit"
-                class="primary-button flex h-9 items-center gap-2 rounded-lg px-3.5 text-[11px] font-semibold text-white">
+                class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold">
                 <Mail :size="14" /> Bevestig demo
               </button>
             </div>
@@ -2031,13 +2048,13 @@ provide("bookkeeping", {
                   editingInvoiceNumber ? "Factuur aanpassen" : "Nieuwe factuur"
                 }}
               </h2>
-              <p class="mt-1 text-[11px] text-slate-500">
+              <p class="text-(--color-surface) mt-1 text-xs">
                 Factuurregels worden direct op Debiteuren en de gekozen
                 tegenrekeningen geboekt.
               </p>
             </div>
             <button
-              class="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              class="text-(--color-surface) hover:bg-(--color-hover) rounded-lg p-1.5"
               aria-label="Sluiten"
               @click="showInvoiceModal = false">
               <X :size="17" />
@@ -2073,7 +2090,7 @@ provide("bookkeeping", {
                   v-model="invoiceForm.number"
                   required
                   readonly
-                  class="form-input bg-slate-50"
+                  class="form-input bg-(--color-hover)"
               /></label>
               <label class="form-label"
                 >E-mailadres<input
@@ -2159,25 +2176,25 @@ provide("bookkeeping", {
             <div class="flex flex-wrap items-center justify-between gap-3">
               <button
                 type="button"
-                class="flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-[10px] font-medium text-slate-600 hover:bg-slate-50"
+                class="text-(--color-surface) hover:bg-(--color-hover) flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium"
                 @click="addInvoiceLine">
                 <Plus :size="13" /> Factuurregel toevoegen
               </button>
               <div
-                class="flex flex-wrap justify-end gap-x-5 gap-y-1 text-[10px]">
-                <span class="text-slate-500"
+                class="flex flex-wrap justify-end gap-x-5 gap-y-1 text-xs">
+                <span class="text-(--color-surface)"
                   >Excl. btw
-                  <strong class="ml-1 text-slate-800">{{
+                  <strong class="text-(--color-surface) ml-1">{{
                     money(invoiceNetTotal)
                   }}</strong></span
                 >
-                <span class="text-slate-500"
+                <span class="text-(--color-surface)"
                   >Btw
-                  <strong class="ml-1 text-slate-800">{{
+                  <strong class="text-(--color-surface) ml-1">{{
                     money(invoiceVatTotal)
                   }}</strong></span
                 >
-                <span class="text-slate-700"
+                <span class="text-(--color-surface)"
                   >Totaal
                   <strong class="ml-1">{{
                     money(invoiceGrossTotal)
@@ -2187,19 +2204,19 @@ provide("bookkeeping", {
             </div>
             <p
               v-if="invoiceFormError"
-              class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-[10px] font-medium text-[#a46e48]">
+              class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48]">
               {{ invoiceFormError }}
             </p>
             <div class="flex justify-end gap-2 border-t border-slate-100 pt-4">
               <button
                 type="button"
-                class="h-9 rounded-lg border border-slate-200 px-3.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                class="text-(--color-surface) hover:bg-(--color-hover) h-9 rounded-lg border border-slate-200 px-3.5 text-xs font-medium"
                 @click="showInvoiceModal = false">
                 Annuleren
               </button>
               <button
                 type="submit"
-                class="primary-button flex h-9 items-center gap-2 rounded-lg px-3.5 text-[11px] font-semibold text-white">
+                class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold">
                 <Plus :size="14" />
                 {{
                   editingInvoiceNumber

@@ -162,6 +162,14 @@ export const dutchLedgerAccounts = (() => {
   return accountNames.map((name, index) => {
     const code = accountCodes[index];
     const [category, normalSide, externalRequired] = classifyAccount(name);
-    return [code, name, category, normalSide, externalRequired];
+    const group =
+      category === "BALANS"
+        ? normalSide === "debit"
+          ? "Activa"
+          : "Passiva"
+        : normalSide === "debit"
+          ? "Kosten"
+          : "Opbrengsten";
+    return [code, name, category, normalSide, group, externalRequired];
   });
 })();

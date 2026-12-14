@@ -21,7 +21,7 @@ const {
 <template>
   <div class="mb-7 flex flex-wrap items-end justify-between gap-4">
     <div>
-      <p class="mb-1.5 text-[11px] font-medium text-slate-400">
+      <p class="mb-1.5 text-xs font-medium text-slate-400">
         FINANCIËN
       </p>
       <h1 class="text-[27px] font-semibold tracking-[-1.1px]">Bank</h1>
@@ -31,7 +31,7 @@ const {
     </div>
     <button
       v-if="connected"
-      class="flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-[12px] font-semibold text-slate-600"
+      class="flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-600"
       :disabled="syncing"
       @click="syncBank">
       <ArrowDownLeft :size="15" />
@@ -50,16 +50,16 @@ const {
         Koppel je zakelijke rekening
       </h2>
       <p
-        class="mx-auto mt-2 max-w-[390px] text-[12px] leading-relaxed text-slate-500">
+        class="mx-auto mt-2 max-w-[390px] text-xs leading-relaxed text-slate-500">
         Zie je transacties op één plek en houd grip op je cashflow. In
         deze preview is de koppeling een demo.
       </p>
       <button
-        class="primary-button mt-5 inline-flex h-10 items-center gap-2 rounded-lg px-4 text-[12px] font-semibold text-white"
+        class="primary-button mt-5 inline-flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-semibold text-(--color-surface)"
         @click="connectBank">
         <Landmark :size="15" /> Probeer demo-koppeling
       </button>
-      <p class="mt-4 text-[10px] text-slate-400">
+      <p class="mt-4 text-xs text-slate-400">
         Geen echte bankgegevens worden opgehaald of opgeslagen.
       </p>
     </div>
@@ -73,18 +73,18 @@ const {
         ><CheckCheck :size="17"
       /></span>
       <div>
-        <h2 class="text-[12px] font-semibold">
+        <h2 class="text-xs font-semibold">
           Zakelijke rekening gekoppeld
           <span
             class="ml-1.5 inline-flex h-1.5 w-1.5 rounded-full bg-[#5b9466]"></span>
         </h2>
-        <p class="mt-1 text-[10px] text-slate-500">
+        <p class="mt-1 text-xs text-slate-500">
           Demo rekening •••• 4821 · laatst bijgewerkt zojuist
         </p>
       </div>
     </div>
     <button
-      class="text-[10px] font-semibold text-slate-500"
+      class="text-xs font-semibold text-slate-500"
       @click="
         connected = false;
         notify('Demo-bankrekening ontkoppeld.');
@@ -95,21 +95,21 @@ const {
   <div class="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
     <div
       class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-      <p class="text-[11px] text-slate-500">Banksaldo</p>
+      <p class="text-xs text-slate-500">Banksaldo</p>
       <p class="mt-3 text-[22px] font-semibold">
         {{ connected ? "€ 8.420,60" : "—" }}
       </p>
     </div>
     <div
       class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-      <p class="text-[11px] text-slate-500">Inkomsten deze maand</p>
+      <p class="text-xs text-slate-500">Inkomsten deze maand</p>
       <p class="mt-3 text-[22px] font-semibold">
         {{ connected ? "€ 6.240,00" : "—" }}
       </p>
     </div>
     <div
       class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-      <p class="text-[11px] text-slate-500">Uitgaven deze maand</p>
+      <p class="text-xs text-slate-500">Uitgaven deze maand</p>
       <p class="mt-3 text-[22px] font-semibold">
         {{ connected ? "€ 1.284,30" : "—" }}
       </p>
@@ -121,7 +121,7 @@ const {
       class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
       <div>
         <h2 class="text-[13px] font-semibold">Transacties</h2>
-        <p class="mt-1 text-[10px] text-slate-400">
+        <p class="mt-1 text-xs text-slate-400">
           {{
             connected
               ? "Voorbeeldtransacties"
@@ -130,7 +130,7 @@ const {
         </p>
       </div>
       <button
-        class="text-[10px] font-semibold text-[#507258]"
+        class="text-xs font-semibold text-[#507258]"
         @click="
           notify(
             'Transacties koppelen automatisch aan je administratie in een volgende versie.',
@@ -150,15 +150,15 @@ const {
           >{{ transaction.icon }}</span
         >
         <span class="min-w-0 flex-1"
-          ><span class="block text-[11px] font-medium">{{
+          ><span class="block text-xs font-medium">{{
             transaction.title
           }}</span
-          ><span class="mt-0.5 block text-[10px] text-slate-400">{{
+          ><span class="mt-0.5 block text-xs text-slate-400">{{
             transaction.detail
           }}</span></span
         >
         <span
-          class="text-[11px] font-semibold"
+          class="text-xs font-semibold"
           :class="
             transaction.amount > 0 ? 'text-[#4d7457]' : 'text-slate-700'
           "
@@ -172,11 +172,11 @@ const {
     </div>
     <div
       v-else
-      class="px-5 py-12 text-center text-[11px] text-slate-400">
+      class="px-5 py-12 text-center text-xs text-slate-400">
       Nog geen bankrekening gekoppeld.
     </div>
   </section>
-  <p class="mt-4 flex items-center gap-1.5 text-[10px] text-slate-400">
+  <p class="mt-4 flex items-center gap-1.5 text-xs text-slate-400">
     <CircleHelp :size="13" /> Een echte bankkoppeling vereist een
     PSD2-provider en aanvullende configuratie.
   </p>

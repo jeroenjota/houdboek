@@ -15,7 +15,7 @@ const {
 
 <template>
   <div class="mb-7">
-    <p class="mb-1.5 text-[11px] font-medium text-slate-400">
+    <p class="mb-1.5 text-xs font-medium text-slate-400">
       HOUDBOEK
     </p>
     <h1 class="text-[27px] font-semibold tracking-[-1.1px]">
@@ -40,12 +40,12 @@ const {
       {{ activePage }} komt eraan
     </h2>
     <p
-      class="mx-auto mt-2 max-w-[370px] text-[12px] leading-relaxed text-slate-500">
+      class="mx-auto mt-2 max-w-[370px] text-xs leading-relaxed text-slate-500">
       Dit onderdeel is nog niet ingericht in de eerste MVP. Je kunt wel
       alvast facturen maken en de demo-bankkoppeling bekijken.
     </p>
     <button
-      class="primary-button mt-5 inline-flex h-9 items-center gap-2 rounded-lg px-3.5 text-[11px] font-semibold text-white"
+      class="primary-button mt-5 inline-flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold text-(--color-surface)"
       @click="navigate('Overzicht')">
       <ArrowLeft :size="14" /> Terug naar overzicht
     </button>
