@@ -5,12 +5,15 @@ import { FilePlus2, Plus, X } from "@lucide/vue";
 const {
   showInvoiceModal,
   editingInvoiceNumber,
+  invoices,
   addInvoice,
   invoiceForm,
+  updateInvoiceNumber,
   updateInvoiceEmail,
   customers,
   openInvoiceExternalModal,
   selectInvoiceProduct,
+  selectInvoiceAccount,
   products,
   openInvoiceProductModal,
   salesAccounts,
@@ -62,6 +65,9 @@ const {
         </button>
       </div>
       <form class="space-y-4" @submit.prevent="addInvoice">
+        <p v-if="invoices.find((invoice) => invoice.number === editingInvoiceNumber)?.isReconstructed" class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs text-[#a46e48]">
+          Gereconstrueerde factuur: controleer de boekdatum en vul ontbrekende aantallen, prijzen en btw in. Opslaan wijzigt ook de oorspronkelijke journaalpost.
+        </p>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <div class="form-label">
             <span>Klant / debiteur</span>
@@ -92,6 +98,7 @@ const {
               v-model="invoiceForm.date"
               required
               type="date"
+              @change="updateInvoiceNumber"
               class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
           /></label>
           <label class="form-label"
@@ -153,6 +160,7 @@ const {
                       v-model="line.account"
                       required
                       class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) min-w-0 flex-1"
+                      @change="selectInvoiceAccount(line)"
                       aria-label="Tegenrekening">
                       <option
                         v-for="account in salesAccounts"
@@ -191,8 +199,10 @@ const {
                 <td class="p-2.5">
                   <select
                     v-model="line.vatRate"
+                    required
                     class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) w-full"
                     aria-label="Btw percentage">
+                    <option value="" disabled>Kies btw</option>
                     <option value="0">0%</option>
                     <option value="9">9%</option>
                     <option value="21">21%</option>

@@ -4,6 +4,8 @@ import cors from "cors";
 import express from "express";
 import { pool } from "./db.js";
 import { dutchLedgerAccounts } from "./accounts.js";
+import { nextInvoiceNumber } from "../src/invoiceNumber.mjs";
+import { referenceCandidates, sameFinancialJournalLines } from "./sourceLinks.js";
 
 const app = express();
 app.use(cors());
@@ -12,6 +14,19 @@ app.use(express.json({ limit: "2mb" }));
 const normalizeIban = (value) =>
   String(value ?? "").replaceAll(/\s/g, "").toUpperCase();
 const validIban = (value) => /^[A-Z]{2}[0-9A-Z]{13,32}$/.test(value);
+const validDefaultVatRate = (value) =>
+  value === undefined || value === null || [0, 9, 21].includes(value);
+const validDate = (date) => {
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const parsed = new Date(`${date}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+};
+const externalTypeForAccount = (name, normalSide) => {
+  const upperName = name.toUpperCase();
+  return upperName.includes("DEBITEUR") ? "klant"
+    : upperName.includes("CREDITEUR") ? "leverancier"
+      : normalSide === "debit" ? "klant" : "leverancier";
+};
 
 async function suggestedBankAccountId(connection = pool) {
   const [accounts] = await connection.query(
@@ -83,6 +98,148 @@ async function insertInvoiceLines(connection, invoiceId, lines) {
       ],
     );
   }
+}
+
+class InvoicePostingError extends Error {}
+
+async function prepareSalesPosting(connection, invoice) {
+  const { factuurnummer, klant_id, factuurdatum, regels } = invoice;
+  const customerId = Number(klant_id);
+  const debtorId = Number(invoice.debiteurenrekening_id);
+  const vatId = Number(invoice.btw_rekening_id);
+  if (!Number.isSafeInteger(customerId) || customerId < 1 ||
+      !Number.isSafeInteger(debtorId) || debtorId < 1 ||
+      !Array.isArray(regels) || !regels.length || regels.length > 100) {
+    throw new InvoicePostingError("Controleer de klant, debiteurenrekening en factuurregels.");
+  }
+  const [customers] = await connection.query(
+    "SELECT id, naam FROM externen WHERE id = ? AND actief = 1 AND relatietype IN ('klant', 'beide')",
+    [customerId],
+  );
+  const [debtors] = await connection.query(
+    "SELECT id, rekeningcode, naam, categorie, normale_zijde, externe_verplicht FROM grootboekrekeningen WHERE id = ? AND actief = 1",
+    [debtorId],
+  );
+  const debtor = debtors[0];
+  const [settings] = await connection.query(
+    "SELECT af_te_dragen_rekening_id, voorbelasting_rekening_id, verkooprekening_ids, geconfigureerd FROM boekhoudinstellingen WHERE id = 1",
+  );
+  if (!settings.length) throw new InvoicePostingError("De boekhoudinstellingen ontbreken.");
+  const configuredSalesIds = JSON.parse(settings[0].verkooprekening_ids);
+  if (!Array.isArray(configuredSalesIds)) throw new Error("De opgeslagen verkooprekeningen zijn ongeldig.");
+  if (!customers.length || !debtor || debtor.categorie !== "BALANS" ||
+      !debtor.externe_verplicht || externalTypeForAccount(debtor.naam, debtor.normale_zijde) !== "klant") {
+    throw new InvoicePostingError("Controleer de actieve klant en debiteurenrekening.");
+  }
+  let netCents = 0;
+  let vatCents = 0;
+  const salesLines = [];
+  for (const line of regels) {
+    const quantity = Number(line.aantal);
+    const price = Number(line.stukprijs);
+    const rate = Number(line.btw_percentage);
+    if (typeof line.omschrijving !== "string" || !line.omschrijving.trim() || line.omschrijving.length > 255 ||
+        typeof line.rekeningcode !== "string" || !line.rekeningcode.trim() ||
+        !Number.isFinite(quantity) || quantity <= 0 || quantity >= 1e12 ||
+        Math.abs(quantity * 1000 - Math.round(quantity * 1000)) > 1e-6 ||
+        !Number.isFinite(price) || price <= 0 || price >= 1e13 ||
+        Math.abs(price * 100 - Math.round(price * 100)) > 1e-6 ||
+        line.btw_percentage === null || line.btw_percentage === undefined || line.btw_percentage === "" ||
+        ![0, 9, 21].includes(rate)) {
+      throw new InvoicePostingError("Controleer de factuurregels, bedragen en btw-percentages.");
+    }
+    const net = Math.round(quantity * price * 100);
+    const vat = Math.round(net * rate / 100);
+    if (!Number.isSafeInteger(net) || net <= 0 ||
+        Math.round(Number(line.netto_bedrag) * 100) !== net ||
+        Math.round(Number(line.btw_bedrag) * 100) !== vat) {
+      throw new InvoicePostingError("De bedragen van een factuurregel komen niet overeen.");
+    }
+    const [accounts] = await connection.query(
+      "SELECT id, rekeningcode, externe_verplicht FROM grootboekrekeningen WHERE rekeningcode = ? AND actief = 1",
+      [line.rekeningcode],
+    );
+    if (accounts.length !== 1 || accounts[0].externe_verplicht || Number(accounts[0].id) === debtorId ||
+        (settings[0].geconfigureerd && !configuredSalesIds.map(String).includes(String(accounts[0].id)))) {
+      throw new InvoicePostingError("Controleer de actieve verkooprekeningen.");
+    }
+    netCents += net;
+    vatCents += vat;
+    salesLines.push({
+      accountId: Number(accounts[0].id),
+      description: line.omschrijving.trim(),
+      debit: 0,
+      credit: net / 100,
+      vatRate: rate,
+      vatAmount: vat / 100,
+    });
+  }
+  if (!Number.isSafeInteger(netCents + vatCents) || netCents + vatCents >= 1e15 ||
+      Math.round(Number(invoice.subtotaal) * 100) !== netCents ||
+      Math.round(Number(invoice.btw_totaal) * 100) !== vatCents ||
+      Math.round(Number(invoice.totaal) * 100) !== netCents + vatCents) {
+    throw new InvoicePostingError("De factuurtotalen komen niet overeen met de factuurregels.");
+  }
+  let vatAccount;
+  if (vatCents) {
+    const [accounts] = await connection.query(
+      "SELECT id, rekeningcode, categorie, externe_verplicht FROM grootboekrekeningen WHERE id = ? AND actief = 1",
+      [vatId],
+    );
+    vatAccount = accounts[0];
+    if (!Number.isSafeInteger(vatId) || vatId < 1 || !vatAccount ||
+        vatAccount.categorie !== "BALANS" || vatAccount.externe_verplicht ||
+        vatId === debtorId || salesLines.some((line) => line.accountId === vatId) ||
+        !settings[0] ||
+        !((Number(settings[0].af_te_dragen_rekening_id) === vatId &&
+           Number(settings[0].voorbelasting_rekening_id) === vatId) ||
+          (!settings[0].geconfigureerd && vatAccount.rekeningcode === "BTWX"))) {
+      throw new InvoicePostingError("Controleer de btw-verzamelrekening in de boekhoudinstellingen.");
+    }
+  }
+  return {
+    number: `VF-${factuurnummer}`,
+    date: factuurdatum,
+    description: `Verkoopfactuur ${factuurnummer} — ${customers[0].naam}`.slice(0, 255),
+    reference: factuurnummer,
+    lines: [
+      { accountId: debtorId, externalId: customerId, description: `Verkoopfactuur ${factuurnummer}`, debit: (netCents + vatCents) / 100, credit: 0 },
+      ...salesLines,
+      ...(vatCents ? [{ accountId: vatId, description: `Btw verkoopfactuur ${factuurnummer}`, debit: 0, credit: vatCents / 100 }] : []),
+    ],
+  };
+}
+
+async function saveSalesPosting(connection, posting, postingId = null) {
+  if (postingId === null) {
+    const [existing] = await connection.query(
+      "SELECT id FROM journaalposten WHERE boeknummer = ? FOR UPDATE",
+      [posting.number],
+    );
+    if (existing.length) throw new InvoicePostingError("Er bestaat al een boeking met dit factuurnummer. Controleer de bestaande koppeling.");
+    const [result] = await connection.execute(
+      "INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving, referentie) VALUES (?, ?, ?, ?)",
+      [posting.date, posting.number, posting.description, posting.reference],
+    );
+    postingId = result.insertId;
+  } else {
+    const [result] = await connection.execute(
+      "UPDATE journaalposten SET boekdatum = ?, boeknummer = ?, omschrijving = ?, referentie = ? WHERE id = ?",
+      [posting.date, posting.number, posting.description, posting.reference, postingId],
+    );
+    if (!result.affectedRows) throw new InvoicePostingError("De gekoppelde journaalpost ontbreekt.");
+    await connection.execute("DELETE FROM journaalregels WHERE journaalpost_id = ?", [postingId]);
+  }
+  for (const [index, line] of posting.lines.entries()) {
+    await connection.execute(
+      `INSERT INTO journaalregels
+       (journaalpost_id, regelnummer, grootboekrekening_id, externe_id, omschrijving, debet_bedrag, credit_bedrag, btw_percentage, btw_bedrag)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [postingId, index + 1, line.accountId, line.externalId || null, line.description,
+       line.debit, line.credit, line.vatRate ?? null, line.vatAmount ?? null],
+    );
+  }
+  return postingId;
 }
 
 app.get("/api/banktransacties", asyncRoute(async (_req, res) => {
@@ -403,7 +560,7 @@ app.put("/api/bedrijfsgegevens", asyncRoute(async (req, res) => {
 app.get("/api/boekhoudinstellingen", asyncRoute(async (_req, res) => {
   const [rows] = await pool.query(
     `SELECT voorbelasting_rekening_id, af_te_dragen_rekening_id,
-            bankrekening_id, boekjaar, start_factuurnummer,
+            bankrekening_id, boekjaar, start_factuurnummer, betaaltermijn,
             verkooprekening_ids, geconfigureerd
      FROM boekhoudinstellingen WHERE id = 1`,
   );
@@ -414,6 +571,13 @@ app.get("/api/boekhoudinstellingen", asyncRoute(async (_req, res) => {
   }
 
   const settings = rows[0];
+  if (
+    settings.betaaltermijn !== null &&
+    (!Number.isInteger(Number(settings.betaaltermijn)) ||
+      Number(settings.betaaltermijn) < 0 || Number(settings.betaaltermijn) > 65535)
+  ) {
+    throw new Error("De opgeslagen betaaltermijn is ongeldig.");
+  }
   if (
     !Number.isInteger(Number(settings.boekjaar)) ||
     Number(settings.boekjaar) < 1000 || Number(settings.boekjaar) > 9999 ||
@@ -457,6 +621,7 @@ app.get("/api/boekhoudinstellingen", asyncRoute(async (_req, res) => {
       activeAccountId(settings.bankrekening_id) || await suggestedBankAccountId(),
     fiscalYear: Number(settings.boekjaar),
     invoiceStartNumber: Number(settings.start_factuurnummer),
+    paymentTermDays: settings.betaaltermijn === null ? null : Number(settings.betaaltermijn),
     salesAccountIds: salesAccountIds
       .map(String)
       .filter((id) => activeIds.has(id)),
@@ -475,6 +640,7 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
   const bankAccountId = optionalAccountId(req.body?.bankAccountId);
   const fiscalYear = Number(req.body?.fiscalYear);
   const invoiceStartNumber = Number(req.body?.invoiceStartNumber);
+  const paymentTermDays = Number(req.body?.paymentTermDays);
   const isIntegerInput = (value) =>
     typeof value === "number" ||
     (typeof value === "string" && /^\d+$/.test(value));
@@ -486,6 +652,13 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
     !Array.isArray(rawSalesAccountIds)
   ) {
     return res.status(400).json({ fout: "Ongeldige boekhoudinstellingen." });
+  }
+  if (
+    !isIntegerInput(req.body?.paymentTermDays) ||
+    !Number.isInteger(paymentTermDays) ||
+    paymentTermDays < 0 || paymentTermDays > 65535
+  ) {
+    return res.status(400).json({ fout: "Vul een betaaltermijn van 0 tot 65535 hele dagen in." });
   }
   if (
     !isIntegerInput(req.body?.fiscalYear) ||
@@ -507,17 +680,13 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
   ) {
     return res.status(400).json({ fout: "Ongeldige verkooprekeningen." });
   }
-  if (
-    inputVatAccountId !== null &&
-    inputVatAccountId === outputVatAccountId
-  ) {
+  if (inputVatAccountId !== outputVatAccountId) {
     return res.status(400).json({
-      fout: "Kies verschillende rekeningen voor te vorderen en af te dragen btw.",
+      fout: "Kies één btw-verzamelrekening voor inkoop en verkoop.",
     });
   }
   const selectedIds = [
     inputVatAccountId,
-    outputVatAccountId,
     bankAccountId,
     ...salesAccountIds,
   ].filter((id) => id !== null);
@@ -528,13 +697,25 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
   }
   if (selectedIds.length) {
     const [accounts] = await pool.query(
-      `SELECT id, categorie FROM grootboekrekeningen
+      `SELECT id, categorie, externe_verplicht FROM grootboekrekeningen
        WHERE actief = 1 AND id IN (${selectedIds.map(() => "?").join(", ")})`,
       selectedIds,
     );
     if (accounts.length !== selectedIds.length) {
       return res.status(400).json({
         fout: "Een gekozen grootboekrekening bestaat niet of is inactief.",
+      });
+    }
+    if (
+      inputVatAccountId !== null &&
+      !accounts.some(
+        (account) =>
+          Number(account.id) === inputVatAccountId &&
+          account.categorie === "BALANS" && !account.externe_verplicht,
+      )
+    ) {
+      return res.status(400).json({
+        fout: "De btw-verzamelrekening moet een actieve balansrekening zijn zonder verplichte externe.",
       });
     }
     if (
@@ -554,14 +735,15 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
   await pool.execute(
     `INSERT INTO boekhoudinstellingen
        (id, voorbelasting_rekening_id, af_te_dragen_rekening_id, bankrekening_id,
-        boekjaar, start_factuurnummer, verkooprekening_ids, geconfigureerd)
-     VALUES (1, ?, ?, ?, ?, ?, ?, 1)
+        boekjaar, start_factuurnummer, betaaltermijn, verkooprekening_ids, geconfigureerd)
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?, 1)
      ON DUPLICATE KEY UPDATE
        voorbelasting_rekening_id = VALUES(voorbelasting_rekening_id),
        af_te_dragen_rekening_id = VALUES(af_te_dragen_rekening_id),
        bankrekening_id = VALUES(bankrekening_id),
        boekjaar = VALUES(boekjaar),
        start_factuurnummer = VALUES(start_factuurnummer),
+       betaaltermijn = VALUES(betaaltermijn),
        verkooprekening_ids = VALUES(verkooprekening_ids),
        geconfigureerd = 1`,
     [
@@ -570,6 +752,7 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
       bankAccountId,
       fiscalYear,
       invoiceStartNumber,
+      paymentTermDays,
       JSON.stringify(salesAccountIds),
     ],
   );
@@ -579,6 +762,7 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
     bankAccountId: bankAccountId === null ? "" : String(bankAccountId),
     fiscalYear,
     invoiceStartNumber,
+    paymentTermDays,
     salesAccountIds: salesAccountIds.map(String),
     configured: true,
   });
@@ -592,7 +776,7 @@ app.get("/api/startgegevens", asyncRoute(async (_req, res) => {
       "select * from rubrieken ORDER by nummer ASC",
     );
     const [grootboekrekeningen] = await connection.query(
-      "SELECT id, rekeningcode, naam, categorie, normale_zijde, groep, rubriek, externe_verplicht, beginstand, reknr FROM grootboekrekeningen WHERE actief = 1 ORDER BY reknr",
+      "SELECT id, rekeningcode, naam, categorie, normale_zijde, groep, rubriek, externe_verplicht, beginstand, reknr, standaard_btw_percentage FROM grootboekrekeningen WHERE actief = 1 ORDER BY reknr",
     );
     const [externen] = await connection.query(
       `SELECT id, code, naam, relatietype, contactpersoon, emailadres, telefoon,
@@ -602,7 +786,8 @@ app.get("/api/startgegevens", asyncRoute(async (_req, res) => {
     const [facturen] = await connection.query(
       `SELECT f.id, f.factuurnummer, f.klant_id, e.naam AS klant_naam,
               f.ontvanger_email, f.factuurdatum, f.vervaldatum, f.status,
-              f.subtotaal, f.btw_totaal, f.totaal
+              f.subtotaal, f.btw_totaal, f.totaal, f.journaalpost_id,
+              f.gereconstrueerd, f.betaaldatum
        FROM facturen f
        JOIN externen e ON e.id = f.klant_id
        ORDER BY f.factuurdatum DESC, f.id DESC`,
@@ -623,7 +808,10 @@ app.get("/api/startgegevens", asyncRoute(async (_req, res) => {
        LEFT JOIN externen e ON e.id = jr.externe_id
        ORDER BY jr.journaalpost_id, jr.regelnummer`,
     );
-    res.json({ rubrieken, grootboekrekeningen, externen, facturen, factuurregels, journaalposten, journaalregels });
+    const [externeBeginstanden] = await connection.query(
+      "SELECT grootboekrekening_id, externe_id, bedrag FROM externe_beginstanden",
+    );
+    res.json({ rubrieken, grootboekrekeningen, externen, facturen, factuurregels, journaalposten, journaalregels, externeBeginstanden });
   } finally {
     connection.release();
   }
@@ -638,6 +826,7 @@ app.post("/api/grootboekrekeningen", asyncRoute(async (req, res) => {
     externe_verplicht,
     beginstand,
     reknr,
+    standaard_btw_percentage,
   } = req.body;
   const code = typeof rekeningcode === "string" ? rekeningcode.trim() : "";
   const accountName = typeof naam === "string" ? naam.trim() : "";
@@ -666,6 +855,14 @@ app.post("/api/grootboekrekeningen", asyncRoute(async (req, res) => {
   if (!requiredIsValid || !beginstandIsValid) {
     return res.status(400).json({ fout: "Ongeldige rekeninginstellingen." });
   }
+  if (!validDefaultVatRate(standaard_btw_percentage)) {
+    return res.status(400).json({ fout: "Ongeldig standaard btw-percentage." });
+  }
+  if (externe_verplicht && beginstand !== 0) {
+    return res.status(400).json({
+      fout: "Maak deze rekening eerst aan met beginstand 0 en verdeel daarna de beginstand over externen.",
+    });
+  }
 
   const rubriek = Number(reknr[0]);
   const [[rubriekRow]] = await pool.query(
@@ -691,8 +888,8 @@ app.post("/api/grootboekrekeningen", asyncRoute(async (req, res) => {
     const [result] = await pool.execute(
       `INSERT INTO grootboekrekeningen
        (rubriek, reknr, rekeningcode, naam, categorie, normale_zijde,
-        externe_verplicht, beginstand, groep, actief)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        externe_verplicht, beginstand, groep, standaard_btw_percentage, actief)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       [
         rubriek,
         reknr,
@@ -703,12 +900,13 @@ app.post("/api/grootboekrekeningen", asyncRoute(async (req, res) => {
         Number(externe_verplicht),
         beginstand,
         groep,
+        standaard_btw_percentage ?? null,
       ],
     );
 
     const [rows] = await pool.query(
       `SELECT id, rekeningcode, naam, categorie, normale_zijde, groep, rubriek,
-              externe_verplicht, beginstand, reknr
+              externe_verplicht, beginstand, reknr, standaard_btw_percentage
        FROM grootboekrekeningen
        WHERE id = ?`,
       [result.insertId],
@@ -732,6 +930,8 @@ app.patch("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
     externe_verplicht,
     beginstand,
     reknr,
+    externe_beginstanden,
+    standaard_btw_percentage,
   } = req.body;
   const code = typeof rekeningcode === "string" ? rekeningcode.trim() : "";
   const accountName = typeof naam === "string" ? naam.trim() : "";
@@ -767,6 +967,27 @@ app.patch("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
   ) {
     return res.status(400).json({ fout: "Ongeldige rekeninginstellingen." });
   }
+  if (!validDefaultVatRate(standaard_btw_percentage)) {
+    return res.status(400).json({ fout: "Ongeldig standaard btw-percentage." });
+  }
+  if (
+    externe_beginstanden !== undefined &&
+    (!Array.isArray(externe_beginstanden) ||
+      externe_beginstanden.some((item) =>
+        !Number.isSafeInteger(item?.externe_id) ||
+        item.externe_id < 1 ||
+        typeof item.bedrag !== "number" ||
+        !Number.isFinite(item.bedrag) ||
+        Math.abs(item.bedrag) > 9999999999999.99 ||
+        Math.abs(item.bedrag * 100 - Math.round(item.bedrag * 100)) >= 0.000001,
+      ) ||
+      new Set(externe_beginstanden.map((item) => item.externe_id)).size !== externe_beginstanden.length)
+  ) {
+    return res.status(400).json({ fout: "Ongeldige of dubbele externe beginstand." });
+  }
+  if (externe_beginstanden !== undefined && !externe_verplicht) {
+    return res.status(400).json({ fout: "Externe beginstanden zijn alleen toegestaan bij rekeningen met externe verplicht." });
+  }
 
   const rubriek = Number(reknr[0]);
   const [[rubriekRow]] = await pool.query(
@@ -788,10 +1009,61 @@ app.patch("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
         ? "Kosten"
         : "Opbrengsten";
 
+  const connection = await pool.getConnection();
   try {
-    await pool.execute(
+    await connection.beginTransaction();
+    const [existingAccounts] = await connection.query(
+      "SELECT id, beginstand, externe_verplicht, standaard_btw_percentage FROM grootboekrekeningen WHERE id = ? FOR UPDATE",
+      [id],
+    );
+    if (!existingAccounts.length) {
+      await connection.rollback();
+      return res.status(404).json({ fout: "Grootboekrekening niet gevonden." });
+    }
+    const [existingBalances] = await connection.query(
+      "SELECT externe_id, bedrag FROM externe_beginstanden WHERE grootboekrekening_id = ?",
+      [id],
+    );
+    const balances = externe_beginstanden ?? existingBalances;
+    if (balances.length && !externe_verplicht) {
+      await connection.rollback();
+      return res.status(400).json({ fout: "Verwijder eerst de externe beginstanden voordat je externe verplicht uitschakelt." });
+    }
+    const balanceCents = balances.reduce((sum, item) => sum + Math.round(Number(item.bedrag) * 100), 0);
+    if (!Number.isSafeInteger(balanceCents) || Math.abs(balanceCents) > 999999999999999) {
+      await connection.rollback();
+      return res.status(400).json({ fout: "De totale beginstand is te groot." });
+    }
+    if (externe_beginstanden === undefined && balances.length && Math.round(beginstand * 100) !== balanceCents) {
+      await connection.rollback();
+      return res.status(400).json({ fout: "Pas de beginstand aan via de verdeling over externen." });
+    }
+    if (
+      externe_beginstanden === undefined &&
+      externe_verplicht &&
+      (Math.round(beginstand * 100) !== Math.round(Number(existingAccounts[0].beginstand) * 100) ||
+        (!existingAccounts[0].externe_verplicht && beginstand !== 0))
+    ) {
+      await connection.rollback();
+      return res.status(400).json({ fout: "Pas de beginstand aan via de verdeling over externen." });
+    }
+    if (balances.length) {
+      const [parties] = await connection.query(
+        `SELECT id, relatietype FROM externen WHERE actief = 1 AND id IN (${balances.map(() => "?").join(", ")}) FOR UPDATE`,
+        balances.map((item) => item.externe_id),
+      );
+      const type = externalTypeForAccount(accountName, normale_zijde);
+      if (parties.length !== balances.length || parties.some((party) =>
+        party.relatietype !== type && party.relatietype !== "beide",
+      )) {
+        await connection.rollback();
+        return res.status(400).json({ fout: "Kies voor iedere beginstand een actieve externe van het juiste type." });
+      }
+    }
+    const savedBalance = externe_beginstanden === undefined ? beginstand : balanceCents / 100;
+    await connection.execute(
       `UPDATE grootboekrekeningen
-       SET rekeningcode = ?, naam = ?, categorie = ?, normale_zijde = ?, groep = ?, externe_verplicht = ?, beginstand = ?, reknr = ?, rubriek = ?
+       SET rekeningcode = ?, naam = ?, categorie = ?, normale_zijde = ?, groep = ?, externe_verplicht = ?, beginstand = ?, reknr = ?, rubriek = ?, standaard_btw_percentage = ?
        WHERE id = ?`,
       [
         code,
@@ -800,26 +1072,38 @@ app.patch("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
         normale_zijde,
         groep,
         Number(externe_verplicht),
-        beginstand,
+        savedBalance,
         reknr,
         rubriek,
+        standaard_btw_percentage === undefined ? existingAccounts[0].standaard_btw_percentage : standaard_btw_percentage,
         id,
       ],
     );
+    if (externe_beginstanden !== undefined) {
+      await connection.execute("DELETE FROM externe_beginstanden WHERE grootboekrekening_id = ?", [id]);
+      for (const balance of balances) {
+        await connection.execute(
+          "INSERT INTO externe_beginstanden (grootboekrekening_id, externe_id, bedrag) VALUES (?, ?, ?)",
+          [id, balance.externe_id, balance.bedrag],
+        );
+      }
+    }
+    const [rows] = await connection.query(
+      `SELECT id, rekeningcode, naam, categorie, normale_zijde, groep, rubriek, externe_verplicht, beginstand, reknr, standaard_btw_percentage
+       FROM grootboekrekeningen WHERE id = ?`,
+      [id],
+    );
+    await connection.commit();
+    res.json({ ...rows[0], externe_beginstanden: balances });
   } catch (error) {
+    await connection.rollback();
     if (error.code === "ER_DUP_ENTRY") {
       return res.status(409).json({ fout: "Deze rekeningcode is al in gebruik." });
     }
     throw error;
+  } finally {
+    connection.release();
   }
-
-  const [rows] = await pool.query(
-    `SELECT id, rekeningcode, naam, categorie, normale_zijde, groep, rubriek, externe_verplicht, beginstand, reknr
-     FROM grootboekrekeningen WHERE id = ?`,
-    [id],
-  );
-  if (!rows.length) return res.status(404).json({ fout: "Grootboekrekening niet gevonden." });
-  res.json(rows[0]);
 }));
 
 app.delete("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
@@ -844,13 +1128,14 @@ app.delete("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
       `SELECT (
          EXISTS(SELECT 1 FROM factuurregels WHERE grootboekrekening_id = ?)
          OR EXISTS(SELECT 1 FROM journaalregels WHERE grootboekrekening_id = ?)
+         OR EXISTS(SELECT 1 FROM externe_beginstanden WHERE grootboekrekening_id = ?)
        ) AS gebruikt`,
-      [id, id],
+      [id, id, id],
     );
     if (gebruikt) {
       await connection.rollback();
       return res.status(409).json({
-        fout: "Deze rekening is gebruikt in factuur- of journaalregels en kan niet worden verwijderd.",
+        fout: "Deze rekening is gebruikt in factuurregels, journaalregels of externe beginstanden en kan niet worden verwijderd.",
       });
     }
 
@@ -1006,35 +1291,66 @@ app.patch("/api/externen/:id", asyncRoute(async (req, res) => {
     return res.status(400).json({ fout: "Vul een geldige landcode van twee letters in." });
   }
 
-  await pool.execute(
-    `UPDATE externen
-     SET naam = ?, relatietype = ?, contactpersoon = ?, emailadres = ?,
-         telefoon = ?, rekeningnummer = ?, adres1 = ?, adres2 = ?, postcode = ?,
-         plaats = ?, land_code = ?
-     WHERE id = ? AND actief = 1`,
-    [
-      name,
-      relatietype,
-      contactpersoon?.trim() || null,
-      emailadres?.trim() || null,
-      telefoon?.trim() || null,
-      rekeningnummer,
-      adres1?.trim() || null,
-      adres2?.trim() || null,
-      postcode?.trim() || null,
-      plaats?.trim() || null,
-      land_code.toUpperCase(),
-      id,
-    ],
-  );
-  const [rows] = await pool.query(
-    `SELECT id, code, naam, relatietype, contactpersoon, emailadres, telefoon,
-            rekeningnummer, adres1, adres2, postcode, plaats, land_code
-     FROM externen WHERE id = ? AND actief = 1`,
-    [id],
-  );
-  if (!rows.length) return res.status(404).json({ fout: "Externe niet gevonden." });
-  res.json(rows[0]);
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [existing] = await connection.query(
+      "SELECT id FROM externen WHERE id = ? AND actief = 1 FOR UPDATE",
+      [id],
+    );
+    if (!existing.length) {
+      await connection.rollback();
+      return res.status(404).json({ fout: "Externe niet gevonden." });
+    }
+    const [accounts] = await connection.query(
+      `SELECT gr.naam, gr.normale_zijde
+       FROM externe_beginstanden eb
+       JOIN grootboekrekeningen gr ON gr.id = eb.grootboekrekening_id
+       WHERE eb.externe_id = ?`,
+      [id],
+    );
+    if (accounts.some((account) => {
+      const type = externalTypeForAccount(account.naam, account.normale_zijde);
+      return relatietype !== "beide" && relatietype !== type;
+    })) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Deze externe heeft een beginstand die niet bij het gekozen type past." });
+    }
+    await connection.execute(
+      `UPDATE externen
+       SET naam = ?, relatietype = ?, contactpersoon = ?, emailadres = ?,
+           telefoon = ?, rekeningnummer = ?, adres1 = ?, adres2 = ?, postcode = ?,
+           plaats = ?, land_code = ?
+       WHERE id = ? AND actief = 1`,
+      [
+        name,
+        relatietype,
+        contactpersoon?.trim() || null,
+        emailadres?.trim() || null,
+        telefoon?.trim() || null,
+        rekeningnummer,
+        adres1?.trim() || null,
+        adres2?.trim() || null,
+        postcode?.trim() || null,
+        plaats?.trim() || null,
+        land_code.toUpperCase(),
+        id,
+      ],
+    );
+    const [rows] = await connection.query(
+      `SELECT id, code, naam, relatietype, contactpersoon, emailadres, telefoon,
+              rekeningnummer, adres1, adres2, postcode, plaats, land_code
+       FROM externen WHERE id = ? AND actief = 1`,
+      [id],
+    );
+    await connection.commit();
+    res.json(rows[0]);
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }));
 
 app.get("/api/inkoopfacturen", asyncRoute(async (_req, res) => {
@@ -1049,16 +1365,31 @@ app.get("/api/inkoopfacturen", asyncRoute(async (_req, res) => {
   res.json(rows);
 }));
 
-app.post("/api/inkoopfacturen", asyncRoute(async (req, res) => {
+app.get("/api/inkoopfacturen/:id", asyncRoute(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ fout: "Ongeldige inkoopfactuur." });
+  const [rows] = await pool.query(
+    "SELECT id, factuurnummer, leverancier_id, factuurdatum, vervaldatum, journaalpost_id FROM inkoopfacturen WHERE id = ?",
+    [id],
+  );
+  if (!rows.length) return res.status(404).json({ fout: "Inkoopfactuur niet gevonden." });
+  const [regels] = await pool.query(
+    "SELECT omschrijving, grootboekrekening_id, netto_bedrag, btw_percentage FROM inkoopfactuurregels WHERE factuur_id = ? ORDER BY regelnummer",
+    [id],
+  );
+  res.json({ ...rows[0], regels });
+}));
+
+async function savePurchaseInvoice(req, res) {
+  const editing = req.method === "PATCH";
+  const id = editing ? Number(req.params.id) : null;
+  if (editing && (!Number.isSafeInteger(id) || id < 1)) {
+    return res.status(400).json({ fout: "Ongeldige inkoopfactuur." });
+  }
   const { factuurnummer, leverancier_id, factuurdatum, vervaldatum, regels } = req.body;
   const supplierId = Number(leverancier_id);
   const creditorId = Number(req.body.crediteurenrekening_id);
   const vatId = Number(req.body.voorbelasting_rekening_id);
-  const validDate = (date) => {
-    if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
-    const parsed = new Date(`${date}T00:00:00Z`);
-    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
-  };
   if (
     typeof factuurnummer !== "string" || !factuurnummer.trim() ||
     factuurnummer.trim().length > 100 ||
@@ -1098,7 +1429,7 @@ app.post("/api/inkoopfacturen", asyncRoute(async (req, res) => {
   const vatCents = normalizedLines.reduce((sum, line) => sum + line.vatCents, 0);
   const grossCents = netCents + vatCents;
   if (grossCents >= 1e15 || (vatCents > 0 && (!Number.isSafeInteger(vatId) || vatId < 1))) {
-    return res.status(400).json({ fout: "Controleer het factuurbedrag en de ingestelde voorbelastingrekening." });
+    return res.status(400).json({ fout: "Controleer het factuurbedrag en de ingestelde btw-verzamelrekening." });
   }
 
   const connection = await pool.getConnection();
@@ -1122,9 +1453,16 @@ app.post("/api/inkoopfacturen", asyncRoute(async (req, res) => {
     const creditor = byId.get(creditorId);
     const vat = byId.get(vatId);
     const [settings] = await connection.query(
-      "SELECT voorbelasting_rekening_id FROM boekhoudinstellingen WHERE id = 1",
+      `SELECT voorbelasting_rekening_id, af_te_dragen_rekening_id, geconfigureerd
+       FROM boekhoudinstellingen WHERE id = 1`,
     );
-    const configuredVatId = settings[0]?.voorbelasting_rekening_id;
+    const vatSettings = settings[0];
+    const validVatSetting = vatSettings && (
+      (Number(vatSettings.voorbelasting_rekening_id) === vatId &&
+       Number(vatSettings.af_te_dragen_rekening_id) === vatId) ||
+      (!vatSettings.geconfigureerd &&
+       vat?.rekeningcode === "BTWX")
+    );
     if (
       accounts.length !== accountIds.length ||
       !creditor || creditor.categorie !== "BALANS" || creditor.normale_zijde !== "credit" ||
@@ -1132,7 +1470,7 @@ app.post("/api/inkoopfacturen", asyncRoute(async (req, res) => {
       (vatCents > 0 && (
         !vat || vat.categorie !== "BALANS" ||
         vat.externe_verplicht || vatId === creditorId ||
-        (configuredVatId && Number(configuredVatId) !== vatId)
+        !validVatSetting
       )) ||
       normalizedLines.some((line) =>
         line.accountId === creditorId || (vatCents > 0 && line.accountId === vatId) ||
@@ -1141,21 +1479,70 @@ app.post("/api/inkoopfacturen", asyncRoute(async (req, res) => {
       )
     ) {
       await connection.rollback();
-      return res.status(400).json({ fout: "Controleer de actieve kosten-, voorbelasting- en crediteurenrekeningen." });
+      return res.status(400).json({ fout: "Controleer de actieve kosten-, btw-verzamel- en crediteurenrekeningen." });
     }
     const number = factuurnummer.trim();
-    const [invoice] = await connection.execute(
-      `INSERT INTO inkoopfacturen
-       (factuurnummer, leverancier_id, factuurdatum, vervaldatum, subtotaal, btw_totaal, totaal)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [number, supplierId, factuurdatum, vervaldatum, netCents / 100, vatCents / 100, grossCents / 100],
-    );
-    const bookNumber = `IF-${invoice.insertId}`;
+    let invoiceId = id;
+    let postingId;
+    if (editing) {
+      const [invoices] = await connection.query(
+        "SELECT factuurnummer, leverancier_id, journaalpost_id FROM inkoopfacturen WHERE id = ? FOR UPDATE",
+        [id],
+      );
+      if (!invoices.length) {
+        await connection.rollback();
+        return res.status(404).json({ fout: "Inkoopfactuur niet gevonden." });
+      }
+      const original = invoices[0];
+      if (original.factuurnummer !== number || Number(original.leverancier_id) !== supplierId) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "Factuurnummer en leverancier kunnen niet worden gewijzigd." });
+      }
+      if (original.journaalpost_id === null ||
+          await otherPostingReferencesInvoice(connection, number, original.journaalpost_id)) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "De journaalpost ontbreekt of de factuur is aan een andere boeking gekoppeld." });
+      }
+      const [otherSources] = await connection.query(
+        `SELECT id FROM banktransacties WHERE journaalpost_id = ?
+         UNION ALL SELECT id FROM facturen WHERE journaalpost_id = ? LIMIT 1`,
+        [original.journaalpost_id, original.journaalpost_id],
+      );
+      if (otherSources.length) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "De journaalpost is ook aan een andere bron gekoppeld." });
+      }
+      postingId = original.journaalpost_id;
+      await connection.execute(
+        "UPDATE inkoopfacturen SET factuurdatum = ?, vervaldatum = ?, subtotaal = ?, btw_totaal = ?, totaal = ? WHERE id = ?",
+        [factuurdatum, vervaldatum, netCents / 100, vatCents / 100, grossCents / 100, id],
+      );
+      await connection.execute("DELETE FROM inkoopfactuurregels WHERE factuur_id = ?", [id]);
+    } else {
+      const [invoice] = await connection.execute(
+        `INSERT INTO inkoopfacturen
+         (factuurnummer, leverancier_id, factuurdatum, vervaldatum, subtotaal, btw_totaal, totaal)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [number, supplierId, factuurdatum, vervaldatum, netCents / 100, vatCents / 100, grossCents / 100],
+      );
+      invoiceId = invoice.insertId;
+    }
+    const bookNumber = `IF-${invoiceId}`;
     const description = `Inkoopfactuur ${number} — ${suppliers[0].naam}`.slice(0, 255);
-    const [posting] = await connection.execute(
-      "INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving) VALUES (?, ?, ?)",
-      [factuurdatum, bookNumber, description],
-    );
+    if (editing) {
+      const [result] = await connection.execute(
+        "UPDATE journaalposten SET boekdatum = ?, boeknummer = ?, omschrijving = ?, referentie = ? WHERE id = ?",
+        [factuurdatum, bookNumber, description, number, postingId],
+      );
+      if (!result.affectedRows) throw new InvoicePostingError("De gekoppelde journaalpost ontbreekt.");
+      await connection.execute("DELETE FROM journaalregels WHERE journaalpost_id = ?", [postingId]);
+    } else {
+      const [posting] = await connection.execute(
+        "INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving, referentie) VALUES (?, ?, ?, ?)",
+        [factuurdatum, bookNumber, description, number],
+      );
+      postingId = posting.insertId;
+    }
     const journalLines = [];
     for (const [index, line] of normalizedLines.entries()) {
       const account = byId.get(line.accountId);
@@ -1163,7 +1550,7 @@ app.post("/api/inkoopfacturen", asyncRoute(async (req, res) => {
         `INSERT INTO inkoopfactuurregels
          (factuur_id, regelnummer, omschrijving, grootboekrekening_id, netto_bedrag, btw_percentage, btw_bedrag)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [invoice.insertId, index + 1, line.description, line.accountId, line.netCents / 100, line.rate, line.vatCents / 100],
+        [invoiceId, index + 1, line.description, line.accountId, line.netCents / 100, line.rate, line.vatCents / 100],
       );
       journalLines.push({ account: account.rekeningcode, accountId: line.accountId, debit: line.netCents / 100, credit: 0, externalId: "", description: line.description, vatRate: line.rate });
     }
@@ -1174,23 +1561,69 @@ app.post("/api/inkoopfacturen", asyncRoute(async (req, res) => {
         `INSERT INTO journaalregels
          (journaalpost_id, regelnummer, grootboekrekening_id, externe_id, omschrijving, debet_bedrag, credit_bedrag, btw_percentage)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [posting.insertId, index + 1, line.accountId, line.externalId || null, line.description, line.debit, line.credit, line.vatRate],
+        [postingId, index + 1, line.accountId, line.externalId || null, line.description, line.debit, line.credit, line.vatRate],
       );
     }
-    await connection.execute("UPDATE inkoopfacturen SET journaalpost_id = ? WHERE id = ?", [posting.insertId, invoice.insertId]);
+    await connection.execute("UPDATE inkoopfacturen SET journaalpost_id = ? WHERE id = ?", [postingId, invoiceId]);
     await connection.commit();
-    res.status(201).json({
-      id: invoice.insertId, factuurnummer: number, leverancier_id: supplierId,
+    res.status(editing ? 200 : 201).json({
+      id: invoiceId, factuurnummer: number, leverancier_id: supplierId,
       leverancier_naam: suppliers[0].naam, factuurdatum, vervaldatum,
       subtotaal: netCents / 100, btw_totaal: vatCents / 100, totaal: grossCents / 100,
-      journaalpost_id: posting.insertId,
-      journaalpost: { id: posting.insertId, number: bookNumber, date: factuurdatum, description, lines: journalLines },
+      journaalpost_id: postingId,
+      journaalpost: { id: postingId, number: bookNumber, date: factuurdatum, description, lines: journalLines },
     });
   } catch (error) {
     await connection.rollback();
+    if (error instanceof InvoicePostingError) return res.status(409).json({ fout: error.message });
     if (error.code === "ER_DUP_ENTRY") {
       return res.status(409).json({ fout: "Dit factuurnummer is al voor deze leverancier geregistreerd of het boeknummer bestaat al." });
     }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+app.post("/api/inkoopfacturen", asyncRoute(savePurchaseInvoice));
+app.patch("/api/inkoopfacturen/:id", asyncRoute(savePurchaseInvoice));
+
+app.delete("/api/inkoopfacturen/:id", asyncRoute(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ fout: "Ongeldige inkoopfactuur." });
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query(
+      "SELECT factuurnummer, journaalpost_id FROM inkoopfacturen WHERE id = ? FOR UPDATE",
+      [id],
+    );
+    if (!rows.length) {
+      await connection.rollback();
+      return res.status(404).json({ fout: "Inkoopfactuur niet gevonden." });
+    }
+    const invoice = rows[0];
+    if (invoice.journaalpost_id === null ||
+        await otherPostingReferencesInvoice(connection, invoice.factuurnummer, invoice.journaalpost_id)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De journaalpost ontbreekt of de factuur is aan een andere boeking gekoppeld." });
+    }
+    const [otherSources] = await connection.query(
+      `SELECT id FROM banktransacties WHERE journaalpost_id = ?
+       UNION ALL SELECT id FROM facturen WHERE journaalpost_id = ? LIMIT 1`,
+      [invoice.journaalpost_id, invoice.journaalpost_id],
+    );
+    if (otherSources.length) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De journaalpost is ook aan een andere bron gekoppeld." });
+    }
+    await connection.execute("DELETE FROM inkoopfactuurregels WHERE factuur_id = ?", [id]);
+    await connection.execute("DELETE FROM inkoopfacturen WHERE id = ?", [id]);
+    await connection.execute("DELETE FROM journaalregels WHERE journaalpost_id = ?", [invoice.journaalpost_id]);
+    await connection.execute("DELETE FROM journaalposten WHERE id = ?", [invoice.journaalpost_id]);
+    await connection.commit();
+    res.status(204).end();
+  } catch (error) {
+    await connection.rollback();
     throw error;
   } finally {
     connection.release();
@@ -1201,7 +1634,8 @@ app.get("/api/facturen", asyncRoute(async (_req, res) => {
   const [rows] = await pool.query(
     `SELECT f.id, f.factuurnummer, f.klant_id, e.naam AS klant_naam,
             f.ontvanger_email, f.factuurdatum, f.vervaldatum, f.status,
-            f.subtotaal, f.btw_totaal, f.totaal
+            f.subtotaal, f.btw_totaal, f.totaal, f.journaalpost_id,
+            f.gereconstrueerd, f.betaaldatum
      FROM facturen f JOIN externen e ON e.id = f.klant_id
      ORDER BY f.factuurdatum DESC, f.id DESC`,
   );
@@ -1221,8 +1655,9 @@ app.post("/api/facturen", asyncRoute(async (req, res) => {
     totaal,
     regels = [],
   } = req.body;
-  if (!factuurnummer || !klant_id || !factuurdatum) {
-    return res.status(400).json({ fout: "Factuurnummer, klant en datum zijn verplicht." });
+  if (!factuurnummer || !klant_id || !validDate(factuurdatum) ||
+      (vervaldatum != null && vervaldatum !== "" && !validDate(vervaldatum))) {
+    return res.status(400).json({ fout: "Vul een factuurnummer, klant en geldige factuur- en vervaldatum in." });
   }
   if (!hasValidInvoiceLines(regels)) {
     return res.status(400).json({ fout: "Controleer de rekening, het aantal, de eenheid en de prijs van elke factuurregel." });
@@ -1230,6 +1665,38 @@ app.post("/api/facturen", asyncRoute(async (req, res) => {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    const [settings] = await connection.query(
+      "SELECT start_factuurnummer FROM boekhoudinstellingen WHERE id = 1 FOR UPDATE",
+    );
+    if (settings.length !== 1) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De instellingen voor factuurnummering ontbreken." });
+    }
+    const [existingInvoices] = await connection.query(
+      "SELECT factuurnummer FROM facturen FOR UPDATE",
+    );
+    const [existingReferences] = await connection.query(
+      `SELECT j.referentie FROM journaalposten j
+       LEFT JOIN inkoopfacturen i ON i.journaalpost_id = j.id
+       WHERE j.referentie IS NOT NULL AND i.id IS NULL FOR UPDATE`,
+    );
+    let expectedNumber;
+    try {
+      expectedNumber = nextInvoiceNumber(factuurdatum, settings[0].start_factuurnummer, [
+        ...existingInvoices.map((invoice) => invoice.factuurnummer),
+        ...existingReferences.map((entry) => entry.referentie),
+      ]);
+    } catch (error) {
+      await connection.rollback();
+      return res.status(400).json({ fout: error.message });
+    }
+    if (factuurnummer !== expectedNumber) {
+      await connection.rollback();
+      return res.status(409).json({
+        fout: `Het volgende factuurnummer is ${expectedNumber}. Vernieuw de pagina en probeer opnieuw.`,
+      });
+    }
+    const posting = await prepareSalesPosting(connection, req.body);
     const [result] = await connection.execute(
       `INSERT INTO facturen
        (factuurnummer, klant_id, ontvanger_email, factuurdatum, vervaldatum, status, subtotaal, btw_totaal, totaal)
@@ -1238,10 +1705,18 @@ app.post("/api/facturen", asyncRoute(async (req, res) => {
        status, subtotaal || 0, btw_totaal || 0, totaal || 0],
     );
     await insertInvoiceLines(connection, result.insertId, regels);
+    const postingId = await saveSalesPosting(connection, posting);
+    await connection.execute(
+      "UPDATE facturen SET journaalpost_id = ? WHERE id = ?",
+      [postingId, result.insertId],
+    );
     await connection.commit();
-    res.status(201).json({ id: result.insertId, factuurnummer });
+    res.status(201).json({ id: result.insertId, factuurnummer, journaalpost_id: postingId });
   } catch (error) {
     await connection.rollback();
+    if (error instanceof InvoicePostingError) {
+      return res.status(400).json({ fout: error.message });
+    }
     if (error.code === "ER_DUP_ENTRY") {
       res.status(409).json({ fout: "Dit factuurnummer bestaat al." });
       return;
@@ -1269,8 +1744,9 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
   if (!Number.isInteger(id) || id < 1) {
     return res.status(400).json({ fout: "Ongeldig factuurnummer." });
   }
-  if (!factuurnummer || !klant_id || !factuurdatum) {
-    return res.status(400).json({ fout: "Factuurnummer, klant en datum zijn verplicht." });
+  if (!factuurnummer || !klant_id || !validDate(factuurdatum) ||
+      (vervaldatum != null && vervaldatum !== "" && !validDate(vervaldatum))) {
+    return res.status(400).json({ fout: "Vul een factuurnummer, klant en geldige factuur- en vervaldatum in." });
   }
   if (!hasValidInvoiceLines(regels)) {
     return res.status(400).json({ fout: "Controleer de rekening, het aantal, de eenheid en de prijs van elke factuurregel." });
@@ -1280,19 +1756,78 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
   try {
     await connection.beginTransaction();
     const [existingInvoices] = await connection.query(
-      "SELECT id FROM facturen WHERE id = ? FOR UPDATE",
+      "SELECT id, factuurnummer, klant_id, totaal, status, gereconstrueerd, journaalpost_id FROM facturen WHERE id = ? FOR UPDATE",
       [id],
     );
     if (!existingInvoices.length) {
       await connection.rollback();
       return res.status(404).json({ fout: "Factuur niet gevonden." });
     }
+    if (existingInvoices[0].factuurnummer !== factuurnummer) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Het factuurnummer kan niet worden gewijzigd." });
+    }
+    if (existingInvoices[0].status === "paid" ||
+        await otherPostingReferencesInvoice(connection, factuurnummer, existingInvoices[0].journaalpost_id)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Een betaalde of aan een andere boeking gekoppelde factuur kan nog niet worden aangepast." });
+    }
+    if (existingInvoices[0].gereconstrueerd && existingInvoices[0].status === "unknown") {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De betaalstatus van deze factuur is onbekend; financieel aanpassen is niet veilig." });
+    }
+    if (existingInvoices[0].journaalpost_id !== null) {
+      const [otherSources] = await connection.query(
+        `SELECT id FROM banktransacties WHERE journaalpost_id = ?
+         UNION ALL SELECT id FROM inkoopfacturen WHERE journaalpost_id = ?
+         UNION ALL SELECT id FROM facturen WHERE journaalpost_id = ? AND id <> ? LIMIT 1`,
+        [existingInvoices[0].journaalpost_id, existingInvoices[0].journaalpost_id,
+          existingInvoices[0].journaalpost_id, id],
+      );
+      if (otherSources.length) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "De journaalpost is ook aan een andere bron gekoppeld en kan niet veilig worden aangepast." });
+      }
+    }
+    const posting = await prepareSalesPosting(connection, req.body);
+    if (existingInvoices[0].gereconstrueerd) {
+      if (existingInvoices[0].journaalpost_id === null) {
+        throw new InvoicePostingError("De oorspronkelijke journaalpost ontbreekt.");
+      }
+      const [[originalPosting]] = await connection.query(
+        "SELECT boeknummer FROM journaalposten WHERE id = ? FOR UPDATE",
+        [existingInvoices[0].journaalpost_id],
+      );
+      if (!originalPosting) throw new InvoicePostingError("De oorspronkelijke journaalpost ontbreekt.");
+      const [originalLines] = await connection.query(
+        "SELECT externe_id, debet_bedrag, credit_bedrag FROM journaalregels WHERE journaalpost_id = ? FOR UPDATE",
+        [existingInvoices[0].journaalpost_id],
+      );
+      const cents = (value) => Math.round(Number(value) * 100);
+      const debitLines = originalLines.filter((line) => cents(line.debet_bedrag) !== 0);
+      const originalTotal = cents(existingInvoices[0].totaal);
+      if (!Number.isSafeInteger(originalTotal) || originalTotal <= 0 ||
+          debitLines.length !== 1 ||
+          Number(debitLines[0].externe_id) !== Number(existingInvoices[0].klant_id) ||
+          cents(debitLines[0].debet_bedrag) !== originalTotal ||
+          originalLines.some((line) => cents(line.debet_bedrag) < 0 || cents(line.credit_bedrag) < 0 ||
+            (cents(line.debet_bedrag) > 0 && cents(line.credit_bedrag) > 0) ||
+            (line.externe_id && line !== debitLines[0])) ||
+          originalLines.reduce((sum, line) => sum + cents(line.credit_bedrag), 0) !== originalTotal) {
+        await connection.rollback();
+        return res.status(409).json({
+          fout: "De oorspronkelijke journaalpost bevat meer dan deze factuur of sluit niet aan op het factuurtotaal. Financieel aanpassen is daarom niet veilig.",
+        });
+      }
+      posting.number = originalPosting.boeknummer;
+    }
+    const postingId = await saveSalesPosting(connection, posting, existingInvoices[0].journaalpost_id);
 
     await connection.execute(
       `UPDATE facturen
        SET factuurnummer = ?, klant_id = ?, ontvanger_email = ?,
            factuurdatum = ?, vervaldatum = ?, status = ?, subtotaal = ?,
-           btw_totaal = ?, totaal = ?
+           btw_totaal = ?, totaal = ?, journaalpost_id = ?
        WHERE id = ?`,
       [
         factuurnummer,
@@ -1304,6 +1839,7 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
         subtotaal || 0,
         btw_totaal || 0,
         totaal || 0,
+        postingId,
         id,
       ],
     );
@@ -1312,14 +1848,137 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
       [id],
     );
     await insertInvoiceLines(connection, id, regels);
+    const [savedLines] = await connection.query(
+      "SELECT id FROM factuurregels WHERE factuur_id = ? ORDER BY regelnummer", [id],
+    );
     await connection.commit();
-    res.json({ id, factuurnummer });
+    res.json({ id, factuurnummer, journaalpost_id: postingId, regel_ids: savedLines.map((line) => line.id) });
   } catch (error) {
     await connection.rollback();
+    if (error instanceof InvoicePostingError) {
+      return res.status(400).json({ fout: error.message });
+    }
     if (error.code === "ER_DUP_ENTRY") {
       res.status(409).json({ fout: "Dit factuurnummer bestaat al." });
       return;
     }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+app.patch("/api/facturen/:id/reconstructiegegevens", asyncRoute(async (req, res) => {
+  const id = Number(req.params.id);
+  const { ontvanger_email, vervaldatum, regels } = req.body;
+  if (!Number.isSafeInteger(id) || id < 1 ||
+      typeof ontvanger_email !== "string" || ontvanger_email.length > 255 ||
+      (vervaldatum !== null && !validDate(vervaldatum)) ||
+      !Array.isArray(regels) || !regels.length || regels.length > 100 ||
+      regels.some((line) => !Number.isSafeInteger(line?.id) || line.id < 1 ||
+        typeof line.omschrijving !== "string" || !line.omschrijving.trim() || line.omschrijving.length > 255) ||
+      new Set(regels.map((line) => line.id)).size !== regels.length) {
+    return res.status(400).json({ fout: "Controleer de vervaldatum, het e-mailadres en de omschrijvingen." });
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [[invoice]] = await connection.query(
+      "SELECT id, gereconstrueerd FROM facturen WHERE id = ? FOR UPDATE", [id],
+    );
+    if (!invoice || !invoice.gereconstrueerd) {
+      await connection.rollback();
+      return res.status(404).json({ fout: "Gereconstrueerde factuur niet gevonden." });
+    }
+    const [existingLines] = await connection.query(
+      "SELECT id FROM factuurregels WHERE factuur_id = ? FOR UPDATE", [id],
+    );
+    const lineIds = new Set(existingLines.map((line) => Number(line.id)));
+    if (lineIds.size !== regels.length || regels.some((line) => !lineIds.has(line.id))) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De factuurregels zijn gewijzigd. Ververs de pagina en probeer opnieuw." });
+    }
+    await connection.execute(
+      "UPDATE facturen SET ontvanger_email = ?, vervaldatum = ? WHERE id = ?",
+      [ontvanger_email.trim() || null, vervaldatum, id],
+    );
+    for (const line of regels) {
+      await connection.execute(
+        "UPDATE factuurregels SET omschrijving = ? WHERE id = ? AND factuur_id = ?",
+        [line.omschrijving.trim(), line.id, id],
+      );
+    }
+    await connection.commit();
+    res.json({ id });
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+async function otherPostingReferencesInvoice(connection, number, excludedPostingId) {
+  const [rows] = await connection.query(
+    "SELECT id, referentie FROM journaalposten WHERE referentie IS NOT NULL FOR UPDATE",
+  );
+  return rows.some((row) =>
+    Number(row.id) !== Number(excludedPostingId) &&
+    referenceCandidates(row.referentie).some((candidate) =>
+      candidate.toLocaleLowerCase("nl-NL") === number.toLocaleLowerCase("nl-NL")),
+  );
+}
+
+app.delete("/api/facturen/:id", asyncRoute(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ fout: "Ongeldige factuur." });
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query(
+      "SELECT factuurnummer, status, gereconstrueerd, journaalpost_id FROM facturen WHERE id = ? FOR UPDATE",
+      [id],
+    );
+    if (!rows.length) {
+      await connection.rollback();
+      return res.status(404).json({ fout: "Factuur niet gevonden." });
+    }
+    const invoice = rows[0];
+    if (invoice.gereconstrueerd || invoice.status === "paid" ||
+        await otherPostingReferencesInvoice(connection, invoice.factuurnummer, invoice.journaalpost_id)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Een gereconstrueerde, betaalde of gekoppelde factuur kan niet worden verwijderd." });
+    }
+    if (invoice.journaalpost_id !== null) {
+      const [otherSources] = await connection.query(
+        `SELECT id FROM banktransacties WHERE journaalpost_id = ?
+         UNION ALL SELECT id FROM inkoopfacturen WHERE journaalpost_id = ? LIMIT 1`,
+        [invoice.journaalpost_id, invoice.journaalpost_id],
+      );
+      if (otherSources.length) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "De journaalpost is ook aan een andere bron gekoppeld." });
+      }
+    } else {
+      const [unlinked] = await connection.query(
+        "SELECT id FROM journaalposten WHERE boeknummer = ?",
+        [`VF-${invoice.factuurnummer}`],
+      );
+      if (unlinked.length) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "Er bestaat een niet-gekoppelde journaalpost voor deze factuur." });
+      }
+    }
+    await connection.execute("DELETE FROM factuurregels WHERE factuur_id = ?", [id]);
+    await connection.execute("DELETE FROM facturen WHERE id = ?", [id]);
+    if (invoice.journaalpost_id !== null) {
+      await connection.execute("DELETE FROM journaalregels WHERE journaalpost_id = ?", [invoice.journaalpost_id]);
+      await connection.execute("DELETE FROM journaalposten WHERE id = ?", [invoice.journaalpost_id]);
+    }
+    await connection.commit();
+    res.status(204).end();
+  } catch (error) {
+    await connection.rollback();
     throw error;
   } finally {
     connection.release();
@@ -1339,10 +1998,46 @@ function bankPostingMatches(regels, amount, bankAccountCode) {
     : cents(credit) === expectedCents && cents(debit) === 0;
 }
 
+async function reconstructedInvoiceForPosting(connection, id) {
+  const [rows] = await connection.query(
+    `SELECT f.id FROM facturen f
+     JOIN journaalposten j ON j.id = ?
+     WHERE f.gereconstrueerd = 1
+       AND (f.journaalpost_id = j.id OR
+         (f.factuurnummer = j.referentie AND j.boekcode REGEXP '^D[0-9]+$'))
+     LIMIT 1`,
+    [id],
+  );
+  return rows.length > 0;
+}
+
+async function salesInvoiceForPosting(connection, id) {
+  const [rows] = await connection.query(
+    "SELECT id FROM facturen WHERE journaalpost_id = ? AND gereconstrueerd = 0 LIMIT 1",
+    [id],
+  );
+  return rows.length > 0;
+}
+
+async function invoiceReferenceExists(connection, reference) {
+  if (!reference) return false;
+  const candidates = referenceCandidates(reference);
+  const placeholders = candidates.map(() => "?").join(", ");
+  const [rows] = await connection.query(
+    `SELECT id FROM facturen WHERE factuurnummer IN (${placeholders})
+     UNION ALL SELECT id FROM inkoopfacturen WHERE factuurnummer IN (${placeholders}) LIMIT 1`,
+    [...candidates, ...candidates],
+  );
+  return rows.length > 0;
+}
+
 async function saveJournalEntry(req, res) {
   const { boekdatum, boeknummer, omschrijving, regels } = req.body;
+  const hasReferentie = Object.hasOwn(req.body, "referentie");
+  const referentie = req.body.referentie;
   const editing = req.method === "PATCH";
   const id = editing ? Number(req.params.id) : null;
+  const sourceBankId = req.params.bankId === undefined ? null : Number(req.params.bankId);
   const bankTransactieId =
     req.body.banktransactie_id === undefined || req.body.banktransactie_id === null
       ? null
@@ -1354,6 +2049,9 @@ async function saveJournalEntry(req, res) {
   if (editing && (!Number.isSafeInteger(id) || id < 1)) {
     return res.status(400).json({ fout: "Ongeldig transactienummer." });
   }
+  if (sourceBankId !== null && (!editing || !Number.isSafeInteger(sourceBankId) || sourceBankId < 1)) {
+    return res.status(400).json({ fout: "Ongeldige banktransactie-koppeling." });
+  }
   if (
     (bankTransactieId !== null &&
       (!Number.isSafeInteger(bankTransactieId) || bankTransactieId < 1 || !bankAccountCode)) ||
@@ -1364,6 +2062,10 @@ async function saveJournalEntry(req, res) {
   if (!boekdatum || !boeknummer || !omschrijving) {
     return res.status(400).json({ fout: "Datum, boeknummer en omschrijving zijn verplicht." });
   }
+  if (referentie != null && (typeof referentie !== "string" || referentie.length > 255)) {
+    return res.status(400).json({ fout: "De referentie mag maximaal 255 tekens bevatten." });
+  }
+  const normalizedReferentie = referentie?.trim() || null;
   if (!Array.isArray(regels) || regels.length < 2 || regels.some((regel) => {
     const debet = Number(regel?.debet_bedrag);
     const credit = Number(regel?.credit_bedrag);
@@ -1400,7 +2102,7 @@ async function saveJournalEntry(req, res) {
     let linkedBankTransaction = null;
     if (editing) {
       const [entries] = await connection.query(
-        "SELECT id FROM journaalposten WHERE id = ? FOR UPDATE",
+        "SELECT id, referentie FROM journaalposten WHERE id = ? FOR UPDATE",
         [id],
       );
       if (!entries.length) {
@@ -1415,14 +2117,48 @@ async function saveJournalEntry(req, res) {
         await connection.rollback();
         return res.status(409).json({ fout: "De boeking van een inkoopfactuur kan niet los worden aangepast." });
       }
+      if (await reconstructedInvoiceForPosting(connection, id)) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "Deze boeking hoort bij een gereconstrueerde factuur en blijft alleen-lezen." });
+      }
+      if (await salesInvoiceForPosting(connection, id)) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "Pas deze boeking aan via de gekoppelde verkoopfactuur." });
+      }
       const [linkedRows] = await connection.query(
-        `SELECT bedrag, grootboekrekening_code, boekcode, regelnummer
+        `SELECT id, boekdatum, bedrag, grootboekrekening_code, boekcode, regelnummer
          FROM banktransacties
          WHERE journaalpost_id = ?
          FOR UPDATE`,
         [id],
       );
       linkedBankTransaction = linkedRows[0] ?? null;
+      if (sourceBankId !== null && Number(linkedBankTransaction?.id) !== sourceBankId) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "De bankregel is niet aan deze boeking gekoppeld." });
+      }
+      if (linkedBankTransaction && sourceBankId === null) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "Pas deze boeking aan via de gekoppelde bankregel." });
+      }
+      if (linkedBankTransaction && await invoiceReferenceExists(connection, entries[0].referentie)) {
+        if (hasReferentie && normalizedReferentie !== entries[0].referentie) {
+          await connection.rollback();
+          return res.status(409).json({ fout: "Een bestaande factuurverwijzing kan nog niet worden gewijzigd zolang betaalverdeling ontbreekt." });
+        }
+        const [existingLines] = await connection.query(
+          `SELECT gr.rekeningcode, jr.externe_id, jr.debet_bedrag, jr.credit_bedrag,
+                  jr.btw_percentage, jr.btw_bedrag
+           FROM journaalregels jr
+           JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+           WHERE jr.journaalpost_id = ? ORDER BY jr.regelnummer`,
+          [id],
+        );
+        if (!sameFinancialJournalLines(existingLines, regels)) {
+          await connection.rollback();
+          return res.status(409).json({ fout: "De boekingsregels van een factuurbetaling kunnen nog niet worden gewijzigd zolang betaalverdeling ontbreekt." });
+        }
+      }
     }
 
     let bankTransaction = null;
@@ -1492,17 +2228,19 @@ async function saveJournalEntry(req, res) {
         if (matches.length === 1) bankTransactionExternalId = matches[0].id;
       }
       if (
+        boekdatum !== String(bankTransaction.boekdatum).slice(0, 10) ||
         Math.round(debet * 100) !== Math.round(Math.abs(Number(bankTransaction.bedrag)) * 100) ||
         !bankPostingMatches(regels, bankTransaction.bedrag, bankAccountCode)
       ) {
         await connection.rollback();
         return res.status(400).json({
-          fout: "De boeking moet het bankbedrag volledig op de juiste zijde van de bankrekening bevatten.",
+          fout: "De boekdatum en het bankbedrag moeten overeenkomen met de bankregel.",
         });
       }
     } else if (
       linkedBankTransaction &&
       (
+        boekdatum !== String(linkedBankTransaction.boekdatum).slice(0, 10) ||
         Math.round(debet * 100) !== Math.round(Math.abs(Number(linkedBankTransaction.bedrag)) * 100) ||
         !bankPostingMatches(
           regels,
@@ -1513,7 +2251,7 @@ async function saveJournalEntry(req, res) {
     ) {
       await connection.rollback();
       return res.status(400).json({
-        fout: "De boeking moet het gekoppelde bankbedrag volledig op de juiste zijde van de bankrekening bevatten.",
+        fout: "De boekdatum en het bankbedrag moeten overeenkomen met de gekoppelde bankregel.",
       });
     }
 
@@ -1558,16 +2296,16 @@ async function saveJournalEntry(req, res) {
     let entryId = id;
     if (editing) {
       await connection.execute(
-        "UPDATE journaalposten SET boekdatum = ?, boeknummer = ?, omschrijving = ? WHERE id = ?",
-        [boekdatum, boeknummer, omschrijving, id],
+        "UPDATE journaalposten SET boekdatum = ?, boeknummer = ?, omschrijving = ?, referentie = IF(?, ?, referentie) WHERE id = ?",
+        [boekdatum, boeknummer, omschrijving, hasReferentie ? 1 : 0, normalizedReferentie, id],
       );
       await connection.execute("DELETE FROM journaalregels WHERE journaalpost_id = ?", [id]);
     } else {
       const [entry] = await connection.execute(
         `INSERT INTO journaalposten
-         (boekdatum, boeknummer, omschrijving, boekcode, regelnummer)
-         VALUES (?, ?, ?, ?, ?)`,
-        [boekdatum, boeknummer, omschrijving, bankCode, bankSequence],
+         (boekdatum, boeknummer, omschrijving, referentie, boekcode, regelnummer)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [boekdatum, boeknummer, omschrijving, normalizedReferentie, bankCode, bankSequence],
       );
       entryId = entry.insertId;
     }
@@ -1634,18 +2372,23 @@ async function saveJournalEntry(req, res) {
 
 app.post("/api/journaalposten", asyncRoute(saveJournalEntry));
 app.patch("/api/journaalposten/:id", asyncRoute(saveJournalEntry));
+app.patch("/api/banktransacties/:bankId/journaalpost/:id", asyncRoute(saveJournalEntry));
 
-app.delete("/api/journaalposten/:id", asyncRoute(async (req, res) => {
+async function deleteJournalEntry(req, res) {
   const id = Number(req.params.id);
+  const sourceBankId = req.params.bankId === undefined ? null : Number(req.params.bankId);
   if (!Number.isInteger(id) || id < 1) {
     return res.status(400).json({ fout: "Ongeldig transactienummer." });
+  }
+  if (sourceBankId !== null && (!Number.isSafeInteger(sourceBankId) || sourceBankId < 1)) {
+    return res.status(400).json({ fout: "Ongeldige banktransactie-koppeling." });
   }
 
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
     const [entries] = await connection.query(
-      "SELECT id FROM journaalposten WHERE id = ? FOR UPDATE",
+      "SELECT id, referentie FROM journaalposten WHERE id = ? FOR UPDATE",
       [id],
     );
     if (!entries.length) {
@@ -1659,6 +2402,30 @@ app.delete("/api/journaalposten/:id", asyncRoute(async (req, res) => {
     if (purchaseInvoices.length) {
       await connection.rollback();
       return res.status(409).json({ fout: "De boeking van een inkoopfactuur kan niet los worden verwijderd." });
+    }
+    if (await reconstructedInvoiceForPosting(connection, id)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Deze boeking hoort bij een gereconstrueerde factuur en blijft alleen-lezen." });
+    }
+    if (await salesInvoiceForPosting(connection, id)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Verwijder deze boeking via de gekoppelde verkoopfactuur." });
+    }
+    const [linkedBank] = await connection.query(
+      "SELECT id FROM banktransacties WHERE journaalpost_id = ? FOR UPDATE",
+      [id],
+    );
+    if (sourceBankId !== null && Number(linkedBank[0]?.id) !== sourceBankId) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De bankregel is niet aan deze boeking gekoppeld." });
+    }
+    if (linkedBank.length && sourceBankId === null) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Verwijder deze boeking via de gekoppelde bankregel." });
+    }
+    if (linkedBank.length && await invoiceReferenceExists(connection, entries[0].referentie)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Deze bankboeking verwijst naar een factuur en kan nog niet worden verwijderd." });
     }
 
     await connection.execute(
@@ -1680,7 +2447,9 @@ app.delete("/api/journaalposten/:id", asyncRoute(async (req, res) => {
   } finally {
     connection.release();
   }
-}));
+}
+app.delete("/api/journaalposten/:id", asyncRoute(deleteJournalEntry));
+app.delete("/api/banktransacties/:bankId/journaalpost/:id", asyncRoute(deleteJournalEntry));
 
 app.use((error, _req, res, _next) => {
   console.error(error);

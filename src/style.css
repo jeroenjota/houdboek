@@ -49,3 +49,22 @@ h1, h2 {
   background-color: var(--color-background);
 }
 
+.button {
+  transition-duration: 0.4s;
+  border-radius: 5px;
+  border: 1px solid var(--color-border);
+  font-size: 10px;
+  padding: 2px 5px;
+}
+.button:hover {
+  background: var(--color-hover);
+  color: var(--color-primary);
+}
+
+.pill-onbekend {
+  color: #8f5738;
+}
+
+.status-onbekend {
+  background-color: #8f5738;
+}

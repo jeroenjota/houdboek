@@ -13,7 +13,6 @@ import {
 
 const {
   showInvoiceModal,
-  connected,
   todayLabel,
   invoices,
   transactions,
@@ -292,19 +291,6 @@ const {
           class="text-(--color-primary) hover:text-(--color-hover) text-xs font-semibold"
           @click="navigate('Bank')">
           Naar bank <ArrowRight :size="12" class="ml-0.5 inline" />
-        </button>
-      </div>
-      <div
-        v-if="!connected"
-        class="mb-4 flex items-center justify-between gap-3 rounded-lg border border-dashed border-slate-200 bg-[#fbfcfa] px-4 py-3">
-        <span class="flex items-center gap-2 text-xs text-slate-500"
-          ><Landmark :size="15" class="text-[#6b876d]" />Koppel je bank
-          voor actueel inzicht</span
-        >
-        <button
-          class="shrink-0 text-xs font-semibold text-[#507258]"
-          @click="navigate('Bank')">
-          Bank koppelen <ArrowRight :size="11" class="ml-1 inline" />
         </button>
       </div>
       <div class="divide-y divide-slate-100">

@@ -1,8 +1,9 @@
 <script setup>
-import { computed, inject, ref } from "vue";
+import { computed, inject, nextTick, ref } from "vue";
 import CreateExternalModal from "../components/CreateExternalModal.vue";
 import DataTable from "../components/DataTable.vue";
 import FooterInfo from "../components/FooterInfo.vue";
+import JournalEntriesModal from "../components/JournalEntriesModal.vue";
 import { Pencil, Plus, Search } from "@lucide/vue";
 
 const {
@@ -10,12 +11,15 @@ const {
   openCreateExternalModal,
   customerCount,
   supplierCount,
+  navigateToJournalRow,
 } = inject("bookkeeping");
 const search = ref("");
 const categoryFilter = ref("");
 const sortColumn = ref("type");
 const sortDirection = ref("asc");
 const editingRow = ref(null);
+const selectedExternal = ref(null);
+let entriesDialogOpener = null;
 
 const typeLabel = (relatietype) =>
   relatietype === "klant"
@@ -118,6 +122,22 @@ function openEditor(row) {
 
 function cancelEdit() {
   editingRow.value = null;
+}
+
+function openExternalEntries(party, event) {
+  entriesDialogOpener = event.currentTarget;
+  selectedExternal.value = party;
+}
+
+async function closeExternalEntries() {
+  selectedExternal.value = null;
+  await nextTick();
+  if (entriesDialogOpener?.isConnected) entriesDialogOpener.focus();
+}
+
+function showTransaction(key) {
+  selectedExternal.value = null;
+  navigateToJournalRow(key);
 }
 </script>
 
@@ -262,9 +282,18 @@ function cancelEdit() {
             <tr
               v-for="party in filteredExternen"
               :key="party.id"
+              tabindex="-1"
               class="table-row cursor-pointer"
-              @click="openEditor(party)">
-              <td class="font-medium text-slate-700">{{ party.naam }}</td>
+              @click="openExternalEntries(party, $event)">
+              <td class="font-medium text-slate-700">
+                <button
+                  type="button"
+                  class="underline"
+                  :aria-label="`Boekingen voor externe ${party.naam} bekijken`"
+                  @click.stop="openExternalEntries(party, $event)">
+                  {{ party.naam }}
+                </button>
+              </td>
               <td>
                 <span
                   class="status-pill"
@@ -317,5 +346,9 @@ function cancelEdit() {
       :editing="editingRow"
       @close="cancelEdit"
       @saved="cancelEdit" />
+    <JournalEntriesModal
+      :external="selectedExternal"
+      @close="closeExternalEntries"
+      @select="showTransaction" />
   </div>
 </template>

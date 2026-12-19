@@ -1,6 +1,7 @@
 <script setup>
-import { computed, inject, ref } from "vue";
+import { computed, inject, nextTick, ref } from "vue";
 import { Plus, Pencil, Search, Trash2 } from "@lucide/vue";
+import JournalEntriesModal from "../components/JournalEntriesModal.vue";
 import CreateLedgerAccountModal from "../components/CreateLedgerAccountModal.vue";
 import FooterInfo from "../components/FooterInfo.vue";
 import DataTable from "../components/DataTable.vue";
@@ -12,6 +13,7 @@ const {
   removeLedgerAccount,
   accountTotals,
   money,
+  navigateToJournalRow,
 } = inject("bookkeeping");
 const search = ref("");
 const categoryFilter = ref("");
@@ -19,8 +21,10 @@ const rubriekFilter = ref("");
 const sortColumn = ref("reknr");
 const sortDirection = ref("asc");
 const editingAccount = ref(null);
+const selectedAccount = ref(null);
 const formError = ref("");
 const saving = ref(false);
+let accountDialogOpener = null;
 
 const filteredAccounts = computed(() => {
   const query = search.value.trim().toLocaleLowerCase("nl-NL");
@@ -151,6 +155,22 @@ function openEditor(account) {
 
 function cancelEdit() {
   editingAccount.value = null;
+}
+
+function openAccountEntries(account, event) {
+  accountDialogOpener = event.currentTarget;
+  selectedAccount.value = account;
+}
+
+async function closeAccountEntries() {
+  selectedAccount.value = null;
+  await nextTick();
+  if (accountDialogOpener?.isConnected) accountDialogOpener.focus();
+}
+
+function showTransaction(key) {
+  selectedAccount.value = null;
+  navigateToJournalRow(key);
 }
 
 async function deleteAccount(account) {
@@ -321,10 +341,19 @@ async function deleteAccount(account) {
             <tr
               v-for="account in filteredAccounts"
               :key="account.id"
+              tabindex="-1"
               class="table-row cursor-pointer"
-              @click="openEditor(account)">
+              @click="openAccountEntries(account, $event)">
               <td class="border-t-(--color-border) font-medium text-slate-500">{{ account.reknr }}</td>
-              <td class="border-t-(--color-border) font-medium text-slate-500">{{ account.code }}</td>
+              <td class="border-t-(--color-border) font-medium text-slate-500">
+                <button
+                  type="button"
+                  class="underline"
+                  :aria-label="`Boekingen voor grootboekrekening ${account.code} bekijken`"
+                  @click.stop="openAccountEntries(account, $event)">
+                  {{ account.code }}
+                </button>
+              </td>
               <td>{{ account.name }}</td>
               <td>{{ account.categoryLabel }}</td>
               <td>{{ account.group }}</td>
@@ -393,5 +422,9 @@ async function deleteAccount(account) {
       :editing="editingAccount"
       @close="cancelEdit"
       @saved="cancelEdit" />
+    <JournalEntriesModal
+      :account="selectedAccount"
+      @close="closeAccountEntries"
+      @select="showTransaction" />
   </div>
 </template>

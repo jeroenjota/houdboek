@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, provide, reactive, ref } from "vue";
+import { computed, onMounted, provide, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   ArrowRight,
@@ -30,6 +30,10 @@ import CreateLedgerAccountModal from "./components/CreateLedgerAccountModal.vue"
 import InvoiceEmailModal from "./components/InvoiceEmailModal.vue";
 import ProductDienstModal from "./components/ProductDienstModal.vue";
 import { calculateSplitJournalVat } from "./journalVat.js";
+import { nextInvoiceNumber as calculateNextInvoiceNumber } from "./invoiceNumber.mjs";
+import { invoiceDueDate } from "./invoiceDueDate.mjs";
+import { bankAccountForIban } from "./bankTotals.mjs";
+import { applyLedgerVatDefault } from "./ledgerVatDefault.mjs";
 
 const route = useRoute();
 const router = useRouter();
@@ -82,6 +86,14 @@ const externalCreateInitialValues = ref({});
 const showCreateLedgerAccountModal = ref(false);
 const ledgerAccountCreateInitialValues = ref({});
 const journalQuery = ref("");
+const journalNavigationTarget = ref("");
+const bankNavigationTarget = ref(null);
+const invoiceNavigationTarget = ref(null);
+const forcedJournalRowKey = ref("");
+function navigateToJournalRow(key) {
+  journalNavigationTarget.value = key;
+  navigate("Transacties");
+}
 const journalFormError = ref("");
 const journalSaving = ref(false);
 const journalMode = ref("single");
@@ -105,12 +117,11 @@ const journalForm = ref({
 });
 const emailInvoice = ref(null);
 const emailRecipient = ref("");
-const connected = ref(false);
-const syncing = ref(false);
 const bankImportEntries = ref([]);
 const bankImportLoadError = ref("");
-const bankImportLoading = ref(false);
+const bankImportLoading = ref(true);
 const activeBankImportId = ref(null);
+const editingBankImportId = ref(null);
 const activeBankLedgerAccountCode = ref("");
 const toast = ref("");
 const toastTimer = ref();
@@ -167,6 +178,7 @@ const companyInitials = computed(() => {
 const invoices = ref([]);
 const purchaseInvoices = ref([]);
 const purchaseInvoicesLoadError = ref("");
+const purchaseInvoicesLoading = ref(true);
 const transactions = ref([]);
 
 const ledgerAccounts = reactive([]);
@@ -177,6 +189,7 @@ const accountRoleSettings = ref({
   bankAccountId: "",
   fiscalYear: new Date().getFullYear(),
   invoiceStartNumber: 1,
+  paymentTermDays: null,
   salesAccountIds: [],
   configured: false,
 });
@@ -192,17 +205,17 @@ const customerLedgerAccount = computed(() =>
 const supplierLedgerAccount = computed(() =>
   ledgerAccounts.find((account) => account.externalType === "leverancier"),
 );
-const inputVatAccount = computed(() =>
-  ledgerAccounts.find(
-    (account) => String(account.id) === accountRoleSettings.value.inputVatAccountId,
-  ),
-);
-const outputVatAccount = computed(() =>
-  ledgerAccounts.find(
-    (account) => String(account.id) === accountRoleSettings.value.outputVatAccountId,
-  ),
-);
+const vatAccount = computed(() => {
+  const { inputVatAccountId, outputVatAccountId } = accountRoleSettings.value;
+  if (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value ||
+      !inputVatAccountId || inputVatAccountId !== outputVatAccountId) return undefined;
+  return ledgerAccounts.find((account) =>
+    String(account.id) === inputVatAccountId &&
+    account.category === "BALANS" && !account.externalRequired,
+  );
+});
 const externen = ref([]);
+const externeBeginstanden = ref([]);
 const ledgerEntries = ref([]);
 let externalCreatedCallback = null;
 let ledgerAccountCreatedCallback = null;
@@ -240,7 +253,7 @@ function createInvoicePosting(invoice) {
     !lines.length ||
     !invoice.customerId ||
     !customerLedgerAccount.value ||
-    (vatAmount > 0 && !outputVatAccount.value)
+    (vatAmount > 0 && !vatAccount.value)
   ) {
     return null;
   }
@@ -258,6 +271,7 @@ function createInvoicePosting(invoice) {
       account: line.account,
       debit: 0,
       credit: Number(line.netAmount || 0),
+      vatRate: Number(line.vatRate || 0),
       vatAmount: Number(line.vatAmount || 0),
       externalId: "",
       description: line.description,
@@ -266,7 +280,7 @@ function createInvoicePosting(invoice) {
 
   if (vatAmount > 0) {
     postingLines.push({
-      account: outputVatAccount.value.code,
+      account: vatAccount.value.code,
       debit: 0,
       credit: vatAmount,
       externalId: "",
@@ -297,6 +311,8 @@ const externalsForAccount = (code) => {
 };
 const partyName = (id) =>
   externen.value.find((party) => party.id === id)?.naam ?? "";
+const partyCode = (id) =>
+  externen.value.find((party) => party.id === id)?.code ?? "";
 const filteredInvoices = computed(() => {
   const search = query.value.trim().toLowerCase();
   return invoices.value.filter((invoice) =>
@@ -332,8 +348,7 @@ const splitJournalDraft = computed(() =>
   calculateSplitJournalVat({
     lines: journalForm.value.lines,
     accountForCode,
-    inputVatAccount: inputVatAccount.value,
-    outputVatAccount: outputVatAccount.value,
+    vatAccount: vatAccount.value,
   }),
 );
 const draftDebits = computed(() =>
@@ -432,16 +447,23 @@ const externalBalances = computed(() =>
         },
         { debit: 0, credit: 0, entries: 0 },
       );
+      const opening = Number(externeBeginstanden.value.find(
+        (item) => String(item.grootboekrekening_id) === String(account.id) &&
+          String(item.externe_id) === String(party.id),
+      )?.bedrag ?? 0);
+      const openingBalance = opening * (
+        account.normalSide === (externalType === "klant" ? "debit" : "credit") ? 1 : -1
+      );
       return {
         ...party,
         key: `${party.id}-${account.code}`,
         accountCode: account.code,
         accountName: account.name,
         externalType,
-        balance: externalType === "klant"
+        balance: openingBalance + (externalType === "klant"
           ? totals.debit - totals.credit
-          : totals.credit - totals.debit,
-        hasEntries: totals.entries > 0,
+          : totals.credit - totals.debit),
+        hasEntries: totals.entries > 0 || opening !== 0,
       };
     });
   }),
@@ -479,8 +501,7 @@ function vatAmountsByLine(entry) {
     const account = accountForCode(line.account);
     const name = account?.name.toUpperCase() ?? "";
     return (
-      line.account === inputVatAccount.value?.code ||
-      line.account === outputVatAccount.value?.code ||
+      line.account === vatAccount.value?.code ||
       account?.vatAccountType !== undefined ||
       (account?.category === "BALANS" &&
         /BTW|OMZETBELASTING|VOORBELASTING/.test(name))
@@ -525,9 +546,6 @@ function vatAmountsByLine(entry) {
 
 const filteredLedgerRows = computed(() => {
   const search = journalQuery.value.trim().toLowerCase();
-  const vatAccountCodes = new Set(
-    [inputVatAccount.value?.code, outputVatAccount.value?.code].filter(Boolean),
-  );
   return ledgerEntries.value
     .filter((entry) => {
       const searchText = [
@@ -541,6 +559,7 @@ const filteredLedgerRows = computed(() => {
           line.account,
           accountForCode(line.account)?.name ?? "",
           partyName(line.externalId),
+          partyCode(line.externalId),
           line.description ?? "",
         ]),
       ]
@@ -550,25 +569,47 @@ const filteredLedgerRows = computed(() => {
     })
     .flatMap((entry) => {
       const vatAmounts = vatAmountsByLine(entry);
+      const hasAutomaticVat = entry.lines.some((line) =>
+        line.account !== vatAccount.value?.code &&
+        (Number(line.vatRate) > 0 || Number(line.vatAmount)),
+      );
       return entry.lines
         .map((line, index) => ({ line, index }))
-        .filter(({ line }) => !vatAccountCodes.has(line.account))
+        .filter(({ line, index }) =>
+          !hasAutomaticVat || line.account !== vatAccount.value?.code ||
+          `${entry.number}-${index}` === forcedJournalRowKey.value,
+        )
         .map(({ line, index }, visibleIndex) => ({
           ...line,
           key: `${entry.number}-${index}`,
+          isAutomaticVatLine: hasAutomaticVat && line.account === vatAccount.value?.code,
           lineIndex: visibleIndex,
           number: entry.number,
           code: entry.code ?? "",
           sequence: entry.sequence ?? null,
           date: entry.date,
+          entryDescription: entry.description,
           description: line.description || entry.description,
           reference: entry.reference,
-          vatRate: purchaseInvoices.value.some(
-            (invoice) => Number(invoice.journaalpost_id) === Number(entry.id),
-          ) || entry.lines.some((item) => item.vatAmount != null)
-            ? line.vatRate ?? 0
-            : entry.vatRate ?? 0,
+          vatRate: line.vatRate ?? entry.vatRate ?? 0,
+          vatRateRelevant: line.vatAmount != null ||
+            ((line.vatRate != null || entry.vatRate != null) &&
+              accountForCode(line.account)?.category === "W&V"),
           vatAmount: vatAmounts.get(index) ?? null,
+          bankTransactionId: bankImportEntries.value.find(
+            (transaction) => Number(transaction.journaalpost_id) === Number(entry.id),
+          )?.id ?? null,
+          reconstructedInvoiceNumber: invoices.value.find(
+            (invoice) => invoice.isReconstructed &&
+              (Number(invoice.journalEntryId) === Number(entry.id) ||
+                (/^D\d+$/.test(entry.code ?? "") && invoice.number === entry.reference)),
+          )?.number ?? "",
+          purchaseInvoiceNumber: purchaseInvoices.value.find(
+            (invoice) => Number(invoice.journaalpost_id) === Number(entry.id),
+          )?.factuurnummer ?? "",
+          purchaseInvoiceId: purchaseInvoices.value.find(
+            (invoice) => Number(invoice.journaalpost_id) === Number(entry.id),
+          )?.id ?? null,
           entryMode: purchaseInvoices.value.some(
             (invoice) => Number(invoice.journaalpost_id) === Number(entry.id),
           ) ? "purchaseInvoice" : entry.entryMode ?? "",
@@ -580,6 +621,7 @@ const filteredLedgerRows = computed(() => {
             ledgerAccounts.find((account) => account.code === line.account)
               ?.reknr ?? "Onbekend reknr",
           externalName: partyName(line.externalId),
+          externalCode: partyCode(line.externalId),
         }));
     });
 });
@@ -639,6 +681,7 @@ function openInvoiceAccountModal(line) {
   openCreateLedgerAccountModal(
     (account) => {
       line.account = account.code;
+      applyLedgerVatDefault(line, account);
     },
     { category: "W&V", normalSide: "credit", name: "Omzet" },
   );
@@ -672,6 +715,11 @@ function applyProduct(line, product) {
 function selectInvoiceProduct(line) {
   const product = products.value.find((item) => String(item.id) === String(line.productId));
   if (product) applyProduct(line, product);
+  else selectInvoiceAccount(line);
+}
+
+function selectInvoiceAccount(line) {
+  applyLedgerVatDefault(line, salesAccounts.value.find((account) => account.code === line.account));
 }
 
 function openInvoiceProductModal(line) {
@@ -724,20 +772,36 @@ function markPaid(invoice) {
 }
 
 function addInvoiceLine() {
+  const account = salesAccounts.value[0];
   invoiceForm.value.lines.push({
     description: "",
-    account: salesAccounts.value[0]?.code ?? "",
+    account: account?.code ?? "",
     productId: "",
     quantity: "1",
     unit: "",
     amount: "",
-    vatRate: "21",
+    vatRate: String(account?.defaultVatRate ?? 21),
   });
 }
 
 function removeInvoiceLine(index) {
   if (invoiceForm.value.lines.length > 1)
     invoiceForm.value.lines.splice(index, 1);
+}
+
+async function updateReconstructedInvoiceDetails(invoice, details) {
+  await apiRequest(`/facturen/${invoice.id}/reconstructiegegevens`, {
+    method: "PATCH",
+    body: JSON.stringify(details),
+  });
+  invoice.email = details.ontvanger_email.trim();
+  invoice.dueIso = details.vervaldatum;
+  invoice.due = details.vervaldatum ? shortDate(details.vervaldatum) : "";
+  for (const line of invoice.lines) {
+    line.description = details.regels.find((item) => item.id === line.id).omschrijving.trim();
+  }
+  invoice.description = invoice.lines[0]?.description ?? "";
+  notify("Factuurgegevens opgeslagen.");
 }
 
 function editInvoice(invoiceNumber) {
@@ -759,18 +823,40 @@ function editInvoice(invoiceNumber) {
       description: line.description,
       account: line.account,
       productId: line.productId ?? "",
-      quantity: String(line.quantity ?? 1),
+      quantity: invoice.isReconstructed && line.unitPrice == null ? "" : String(line.quantity ?? 1),
       unit: line.unit ?? "",
-      amount: String(line.unitPrice ?? line.netAmount),
-      vatRate: String(line.vatRate),
+      amount: line.unitPrice == null ? "" : String(line.unitPrice),
+      vatRate: line.vatRate == null ? "" : String(line.vatRate),
     })),
   };
   showInvoiceModal.value = true;
 }
 
+async function removeInvoice(invoiceNumber) {
+  const invoice = invoices.value.find((item) => item.number === invoiceNumber);
+  if (!invoice || invoice.isReconstructed || !Number.isSafeInteger(Number(invoice.id)) || Number(invoice.id) < 1) {
+    notify("Deze factuur kan niet worden verwijderd.");
+    return;
+  }
+  if (!window.confirm(`Factuur ${invoice.number} en de bijbehorende journaalpost verwijderen?`)) return;
+  try {
+    await apiRequest(`/facturen/${invoice.id}`, { method: "DELETE" });
+    invoices.value = invoices.value.filter((item) => item.id !== invoice.id);
+    ledgerEntries.value = ledgerEntries.value.filter((entry) =>
+      invoice.journalEntryId
+        ? Number(entry.id) !== Number(invoice.journalEntryId)
+        : entry.invoiceNumber !== invoice.number,
+    );
+    notify(`Factuur ${invoice.number} verwijderd.`);
+  } catch (error) {
+    notify(`Factuur verwijderen mislukt: ${error.message}`);
+  }
+}
+
 function resetInvoiceForm() {
   editingInvoiceNumber.value = "";
-  const nextNumber = nextInvoiceNumber();
+  const date = new Date().toISOString().slice(0, 10);
+  const nextNumber = nextInvoiceNumber(date);
   invoiceFormError.value = nextNumber
     ? ""
     : "Het volgende factuurnummer kon niet worden bepaald. Controleer de boekingsinstellingen.";
@@ -778,7 +864,7 @@ function resetInvoiceForm() {
     number: nextNumber,
     customerId: "",
     email: "",
-    date: new Date().toISOString().slice(0, 10),
+    date,
     lines: [
       {
         description: "",
@@ -787,33 +873,50 @@ function resetInvoiceForm() {
         quantity: "1",
         unit: "",
         amount: "",
-        vatRate: "21",
+        vatRate: String(salesAccounts.value[0]?.defaultVatRate ?? 21),
       },
     ],
   };
 }
 
-function nextInvoiceNumber() {
-  if (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value) {
+function nextInvoiceNumber(date = invoiceForm.value.date) {
+  if (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value ||
+      purchaseInvoicesLoading.value || purchaseInvoicesLoadError.value) {
     return "";
   }
-  const year = String(accountRoleSettings.value.fiscalYear);
-  const start = BigInt(accountRoleSettings.value.invoiceStartNumber);
-  const pattern = new RegExp(`^${year}-(\\d+)$`);
-  const latest = invoices.value.reduce((highest, invoice) => {
-    const match = invoice.number.match(pattern);
-    if (!match) return highest;
-    const number = BigInt(match[1]);
-    return number > highest ? number : highest;
-  }, 0n);
-  const next = latest >= start ? latest + 1n : start;
-  const suffix = String(next).padStart(3, "0");
-  return suffix.length <= 25 ? `${year}-${suffix}` : "";
+  try {
+    return calculateNextInvoiceNumber(date, accountRoleSettings.value.invoiceStartNumber, [
+      ...invoices.value.map((invoice) => invoice.number),
+      ...ledgerEntries.value
+        .filter((entry) => !purchaseInvoices.value.some(
+          (invoice) => Number(invoice.journaalpost_id) === Number(entry.id),
+        ))
+        .map((entry) => entry.reference),
+    ]);
+  } catch (error) {
+    invoiceFormError.value = error.message;
+    return "";
+  }
 }
 
+function updateInvoiceNumber() {
+  if (editingInvoiceNumber.value) return;
+  invoiceFormError.value = "";
+  invoiceForm.value.number = nextInvoiceNumber();
+}
+
+watch([accountRoleSettingsLoading, purchaseInvoicesLoading], () => {
+  if (showInvoiceModal.value && !editingInvoiceNumber.value && !invoiceForm.value.number &&
+      !accountRoleSettingsLoading.value && !purchaseInvoicesLoading.value &&
+      !accountRoleSettingsLoadError.value && !purchaseInvoicesLoadError.value) {
+    updateInvoiceNumber();
+  }
+});
+
 async function addInvoice() {
-  if (!editingInvoiceNumber.value && (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value)) {
-    invoiceFormError.value = "De boekingsinstellingen zijn niet geladen. Controleer de instellingen en probeer opnieuw.";
+  if (!editingInvoiceNumber.value && (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value ||
+      purchaseInvoicesLoading.value || purchaseInvoicesLoadError.value)) {
+    invoiceFormError.value = "De instellingen of inkoopfacturen zijn niet geladen. Controleer de gegevens en probeer opnieuw.";
     return;
   }
   const customer = customers.value.find(
@@ -837,6 +940,7 @@ async function addInvoice() {
     !invoiceForm.value.lines.length ||
     invoiceLinesWithTax.value.some(
       (line) => !line.description.trim() || !line.account ||
+        !["0", "9", "21"].includes(String(line.vatRate)) ||
         !Number.isFinite(Number(line.quantity)) || Number(line.quantity) <= 0 ||
         !Number.isFinite(Number(line.amount)) || Number(line.amount) < 0 || line.net <= 0,
     )
@@ -846,6 +950,10 @@ async function addInvoice() {
     return;
   }
   const number = editingInvoice?.number ?? invoiceForm.value.number.trim();
+  if (!editingInvoice && (!number || number !== nextInvoiceNumber())) {
+    invoiceFormError.value = "Het factuurnummer is niet actueel. Controleer de factuurdatum en probeer opnieuw.";
+    return;
+  }
   if (
     !number ||
     invoices.value.some(
@@ -861,19 +969,21 @@ async function addInvoice() {
       "Er is geen debiteurenrekening ingesteld in het grootboek.";
     return;
   }
-  if (invoiceVatTotal.value > 0 && !outputVatAccount.value) {
+  if (invoiceVatTotal.value > 0 && !vatAccount.value) {
     invoiceFormError.value =
-      "Er is geen rekening voor af te dragen btw ingesteld in het grootboek.";
+      "Stel eerst de btw-verzamelrekening in bij de boekhoudinstellingen.";
     return;
   }
   const postingNumber = `VF-${number}`;
-  const postingIndex = ledgerEntries.value.findIndex(
-    (entry) => entry.number.toLowerCase() === postingNumber.toLowerCase(),
+  const postingIndex = ledgerEntries.value.findIndex((entry) =>
+    editingInvoice?.journalEntryId
+      ? Number(entry.id) === Number(editingInvoice.journalEntryId)
+      : entry.number.toLowerCase() === postingNumber.toLowerCase(),
   );
   if (
     editingInvoice &&
     (postingIndex < 0 ||
-      ledgerEntries.value[postingIndex].invoiceNumber !== number)
+      (!editingInvoice.isReconstructed && ledgerEntries.value[postingIndex].invoiceNumber !== number))
   ) {
     invoiceFormError.value =
       "De bijbehorende grootboekboeking ontbreekt; deze factuur kan niet veilig worden bijgewerkt.";
@@ -904,7 +1014,7 @@ async function addInvoice() {
     invoiceVatTotal.value > 0
       ? [
           {
-            account: outputVatAccount.value.code,
+            account: vatAccount.value.code,
             debit: 0,
             credit: invoiceVatTotal.value,
             externalId: "",
@@ -924,15 +1034,28 @@ async function addInvoice() {
       account: line.account,
       debit: 0,
       credit: line.netAmount,
+      vatRate: line.vatRate,
       vatAmount: line.vatAmount,
       externalId: "",
       description: line.description,
     })),
     ...vatLines,
   ];
-  const dueDate = new Date(`${invoiceForm.value.date}T00:00:00`);
-  dueDate.setDate(dueDate.getDate() + 14);
-  const dueDateIso = `${dueDate.getFullYear()}-${String(dueDate.getMonth() + 1).padStart(2, "0")}-${String(dueDate.getDate()).padStart(2, "0")}`;
+  let dueDateIso;
+  if (editingInvoice && editingInvoice.dateIso === invoiceForm.value.date && editingInvoice.dueIso) {
+    dueDateIso = editingInvoice.dueIso;
+  } else {
+    if (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value) {
+      invoiceFormError.value = "De boekingsinstellingen zijn niet geladen. Controleer de instellingen en probeer opnieuw.";
+      return;
+    }
+    try {
+      dueDateIso = invoiceDueDate(invoiceForm.value.date, accountRoleSettings.value.paymentTermDays);
+    } catch (error) {
+      invoiceFormError.value = error.message;
+      return;
+    }
+  }
   const invoicePayload = {
     factuurnummer: number,
     klant_id: Number(customer.id),
@@ -943,6 +1066,8 @@ async function addInvoice() {
     subtotaal: invoiceNetTotal.value,
     btw_totaal: invoiceVatTotal.value,
     totaal: invoiceGrossTotal.value,
+    debiteurenrekening_id: Number(customerLedgerAccount.value.id),
+    btw_rekening_id: vatAccount.value?.id ?? null,
     regels: items.map((line) => ({
       omschrijving: line.description,
       rekeningcode: line.account,
@@ -973,13 +1098,18 @@ async function addInvoice() {
     lines: items,
     dateIso: invoiceForm.value.date,
     date: shortDate(invoiceForm.value.date),
-    due: shortDate(dueDateIso),
+    dueIso: dueDateIso,
+    due: dueDateIso ? shortDate(dueDateIso) : "",
     amount: invoiceGrossTotal.value,
     status: editingInvoice?.status ?? "Openstaand",
     statusCode: editingInvoice?.statusCode ?? "draft",
+    isReconstructed: editingInvoice?.isReconstructed ?? false,
+    paymentDate: editingInvoice?.paymentDate ?? "",
   };
   const postingRecord = {
-    number: postingNumber,
+    number: editingInvoice?.isReconstructed ? ledgerEntries.value[postingIndex].number : postingNumber,
+    code: editingInvoice?.isReconstructed ? ledgerEntries.value[postingIndex].code : undefined,
+    sequence: editingInvoice?.isReconstructed ? ledgerEntries.value[postingIndex].sequence : undefined,
     date: invoiceForm.value.date,
     description: `Verkoopfactuur ${number} — ${customer.naam}`,
     reference: number,
@@ -998,16 +1128,21 @@ async function addInvoice() {
         "Deze factuur is niet meer beschikbaar. Sluit het venster en probeer opnieuw.";
       return;
     }
-    if (Number.isInteger(Number(editingInvoice.id))) {
-      try {
-        await apiRequest(`/facturen/${editingInvoice.id}`, {
-          method: "PATCH",
-          body: JSON.stringify(invoicePayload),
-        });
-      } catch (error) {
-        invoiceFormError.value = `Factuur kon niet worden opgeslagen: ${error.message}`;
-        return;
-      }
+    if (!Number.isSafeInteger(Number(editingInvoice.id)) || Number(editingInvoice.id) < 1) {
+      invoiceFormError.value = "Deze factuur heeft geen database-ID en kan niet worden bijgewerkt.";
+      return;
+    }
+    try {
+      const savedInvoice = await apiRequest(`/facturen/${editingInvoice.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(invoicePayload),
+      });
+      invoiceRecord.journalEntryId = savedInvoice.journaalpost_id;
+      postingRecord.id = savedInvoice.journaalpost_id;
+      for (const [index, line] of items.entries()) line.id = savedInvoice.regel_ids[index];
+    } catch (error) {
+      invoiceFormError.value = `Factuur kon niet worden opgeslagen: ${error.message}`;
+      return;
     }
     invoices.value.splice(invoiceIndex, 1, invoiceRecord);
     ledgerEntries.value.splice(postingIndex, 1, postingRecord);
@@ -1019,6 +1154,8 @@ async function addInvoice() {
           body: JSON.stringify(invoicePayload),
         });
         invoiceRecord.id = savedInvoice.id;
+        invoiceRecord.journalEntryId = savedInvoice.journaalpost_id;
+        postingRecord.id = savedInvoice.journaalpost_id;
         invoiceRecord.statusCode = invoicePayload.status;
       } catch (error) {
         invoiceFormError.value = `Factuur kon niet worden opgeslagen: ${error.message}`;
@@ -1167,6 +1304,7 @@ function onQuickAccountChange(side) {
 
 function editJournalEntry(bookNumber) {
   activeBankImportId.value = null;
+  editingBankImportId.value = null;
   activeBankLedgerAccountCode.value = "";
   const entry = ledgerEntries.value.find(
     (candidate) => candidate.number === bookNumber,
@@ -1181,7 +1319,7 @@ function editJournalEntry(bookNumber) {
     date: entry.date,
     bookNumber: entry.number,
     description: entry.description,
-    reference: entry.reference === "—" ? "" : entry.reference,
+    reference: entry.reference ?? "",
     debitAccount: entry.debitAccount ?? "",
     creditAccount: entry.creditAccount ?? "",
     amount:
@@ -1242,6 +1380,7 @@ async function removeJournalEntry(bookNumber) {
 
 function resetJournalForm() {
   activeBankImportId.value = null;
+  editingBankImportId.value = null;
   activeBankLedgerAccountCode.value = "";
   journalMode.value = "single";
   editingBookNumber.value = "";
@@ -1322,14 +1461,14 @@ async function addJournalEntry() {
         "Kies voor btw een kostenrekening aan debet- of omzetrekening aan creditzijde. Gebruik 0% voor een betaling.";
       return;
     }
-    if (rate > 0 && hasInputVat && !inputVatAccount.value) {
+    if (rate > 0 && !vatAccount.value) {
       journalFormError.value =
-        "Er is geen rekening voor te vorderen btw ingesteld in het grootboek.";
+        "Stel eerst de btw-verzamelrekening in bij de boekhoudinstellingen.";
       return;
     }
-    if (rate > 0 && hasOutputVat && !outputVatAccount.value) {
+    if (rate > 0 && [journalForm.value.debitAccount, journalForm.value.creditAccount].includes(vatAccount.value.code)) {
       journalFormError.value =
-        "Er is geen rekening voor af te dragen btw ingesteld in het grootboek.";
+        "Voer geen btw-rekening handmatig in als btw automatisch wordt berekend.";
       return;
     }
 
@@ -1357,7 +1496,7 @@ async function addJournalEntry() {
               externalId: journalForm.value.debitExternalId,
             },
             {
-              account: inputVatAccount.value.code,
+              account: vatAccount.value.code,
               debit: vatAmount,
               credit: 0,
               externalId: "",
@@ -1384,7 +1523,7 @@ async function addJournalEntry() {
               externalId: journalForm.value.creditExternalId,
             },
             {
-              account: outputVatAccount.value.code,
+              account: vatAccount.value.code,
               debit: 0,
               credit: vatAmount,
               externalId: "",
@@ -1479,7 +1618,7 @@ async function addJournalEntry() {
     number: bookNumber,
     date: journalForm.value.date,
     description: journalForm.value.description.trim(),
-    reference: journalForm.value.reference.trim() || "—",
+    reference: journalForm.value.reference.trim(),
     vatRate: journalMode.value === "split" && !editingBookNumber.value
       ? 0
       : Number(journalForm.value.vatRate),
@@ -1504,13 +1643,18 @@ async function addJournalEntry() {
   journalSaving.value = true;
   try {
     const savedEntry = await apiRequest(
-      wasEditing ? `/journaalposten/${updatedEntry.id}` : "/journaalposten",
+      wasEditing
+        ? editingBankImportId.value === null
+          ? `/journaalposten/${updatedEntry.id}`
+          : `/banktransacties/${editingBankImportId.value}/journaalpost/${updatedEntry.id}`
+        : "/journaalposten",
       {
         method: wasEditing ? "PATCH" : "POST",
         body: JSON.stringify({
           boekdatum: updatedEntry.date,
           boeknummer: updatedEntry.number,
           omschrijving: updatedEntry.description,
+          referentie: updatedEntry.reference || null,
           regels: updatedEntry.lines.map((line) => ({
             rekeningcode: line.account,
             externe_id: line.externalId ? Number(line.externalId) : null,
@@ -1519,7 +1663,7 @@ async function addJournalEntry() {
             credit_bedrag: line.credit,
             btw_percentage: journalMode.value === "single"
               ? updatedEntry.vatRate
-              : line.vatRate ?? updatedEntry.vatRate,
+              : line.vatRate ?? (wasEditing ? null : updatedEntry.vatRate),
             btw_bedrag: journalMode.value === "split"
               ? line.vatAmount ?? null
               : null,
@@ -1580,30 +1724,6 @@ async function addJournalEntry() {
         ? "De bankregel is als journaalpost geboekt."
         : "De grootboektransactie is geboekt.",
   );
-}
-
-function connectBank() {
-  connected.value = true;
-  transactions.value.unshift({
-    title: "Koppeling succesvol",
-    detail: "Je zakelijke rekening is verbonden · zojuist",
-    amount: 0,
-    icon: "✓",
-    color: "green",
-  });
-  notify(
-    "Demo-bankrekening gekoppeld. Er zijn geen echte bankgegevens opgehaald.",
-  );
-}
-
-function syncBank() {
-  syncing.value = true;
-  window.setTimeout(() => {
-    syncing.value = false;
-    notify(
-      "Bijgewerkt. Dit is een demo; er zijn geen echte transacties opgehaald.",
-    );
-  }, 900);
 }
 
 async function loadBankImportEntries() {
@@ -1735,22 +1855,11 @@ const normalizeIban = (value) =>
   String(value ?? "").replaceAll(/\s/g, "").toUpperCase();
 
 function bookBankTransaction(transaction) {
-  const transactionIban = normalizeIban(transaction.rekening_iban);
-  const matchingBankAccount = ledgerAccounts.find(
-    (account) =>
-      account.category === "BALANS" &&
-      account.name.toUpperCase().includes("BANK") &&
-      transactionIban &&
-      normalizeIban(account.name).includes(transactionIban),
+  const bankAccount = bankAccountForIban(
+    transaction.rekening_iban,
+    ledgerAccounts,
+    accountRoleSettings.value.bankAccountId,
   );
-  const bankAccount =
-    matchingBankAccount ??
-    ledgerAccounts.find(
-      (account) =>
-        account.category === "BALANS" &&
-        String(account.id) === accountRoleSettings.value.bankAccountId,
-    ) ??
-    ledgerAccounts.find((account) => account.code === "BANK");
   if (!bankAccount) {
     notify("Stel eerst de standaard bankrekening in bij Instellingen.");
     return;
@@ -1790,7 +1899,6 @@ function bookBankTransaction(transaction) {
   journalForm.value.description = [transaction.tegenpartij, transaction.omschrijving]
     .filter(Boolean)
     .join(" — ");
-  journalForm.value.reference = transaction.bank_referentie;
   journalForm.value.amount = Math.abs(Number(transaction.bedrag)).toFixed(2);
   journalForm.value.vatRate = "0";
   if (Number(transaction.bedrag) > 0) {
@@ -1807,6 +1915,42 @@ function bookBankTransaction(transaction) {
   showJournalModal.value = true;
 }
 
+function navigateToBankTransaction(id) {
+  bankNavigationTarget.value = id;
+  navigate("Bank");
+}
+
+function navigateToInvoice(number, type = "verkoop", id = null) {
+  invoiceNavigationTarget.value = { number, type, id };
+  navigate("Facturen");
+}
+
+function editBankTransaction(transaction) {
+  const entry = ledgerEntries.value.find(
+    (item) => Number(item.id) === Number(transaction.journaalpost_id),
+  );
+  if (!entry) {
+    notify("De gekoppelde journaalpost is niet beschikbaar.");
+    return;
+  }
+  editJournalEntry(entry.number);
+  editingBankImportId.value = transaction.id;
+}
+
+async function removeBankPosting(transaction) {
+  if (!window.confirm("De boeking verwijderen? De geïmporteerde bankregel blijft bewaard en kan opnieuw worden geboekt.")) return;
+  try {
+    await apiRequest(`/banktransacties/${transaction.id}/journaalpost/${transaction.journaalpost_id}`, { method: "DELETE" });
+    const index = ledgerEntries.value.findIndex(
+      (entry) => Number(entry.id) === Number(transaction.journaalpost_id),
+    );
+    if (index >= 0) ledgerEntries.value.splice(index, 1);
+    await loadBankImportEntries();
+    notify("De bankboeking is verwijderd; de bankregel is behouden.");
+  } catch (error) {
+    notify(`Bankboeking verwijderen mislukt: ${error.message}`);
+  }
+}
 function downloadReport() {
   const rows = [
     ["Factuurnummer", "Klant", "Omschrijving", "Bedrag", "Status"],
@@ -1906,6 +2050,7 @@ function mapLedgerAccount(account) {
     rubriek: Number(account.rubriek ?? 0),
     externalType,
     externalRequired: isExternalRequired,
+    defaultVatRate: account.standaard_btw_percentage ?? null,
     vatAccountType,
     vatDirection,
   };
@@ -1913,6 +2058,9 @@ function mapLedgerAccount(account) {
 }
 
 function suggestedAccountRoleSettings() {
+  const vatAccount = ledgerAccounts.find(
+    (account) => account.code === "BTWX" && account.category === "BALANS" && !account.externalRequired,
+  );
   const bankAccount =
     ledgerAccounts.find(
       (account) =>
@@ -1931,19 +2079,12 @@ function suggestedAccountRoleSettings() {
         account.code === "BANK" && account.category === "BALANS",
     );
   return {
-    inputVatAccountId:
-      String(
-        ledgerAccounts.find((account) => account.vatAccountType === "input")?.id ??
-          "",
-      ),
-    outputVatAccountId:
-      String(
-        ledgerAccounts.find((account) => account.vatAccountType === "output")?.id ??
-          "",
-      ),
+    inputVatAccountId: String(vatAccount?.id ?? ""),
+    outputVatAccountId: String(vatAccount?.id ?? ""),
     bankAccountId: String(bankAccount?.id ?? ""),
     fiscalYear: new Date().getFullYear(),
     invoiceStartNumber: 1,
+    paymentTermDays: null,
     salesAccountIds: ledgerAccounts
       .filter((account) => account.vatDirection === "output")
       .map((account) => String(account.id)),
@@ -1983,6 +2124,7 @@ async function createLedgerAccount(account) {
       externe_verplicht: account.externalRequired,
       beginstand: Math.round(beginningBalance * 100) / 100,
       reknr,
+      standaard_btw_percentage: account.defaultVatRate,
     }),
   });
   const createdAccount = mapLedgerAccount(saved);
@@ -2014,12 +2156,27 @@ async function updateLedgerAccount(account) {
       normale_zijde: account.normalSide,
       externe_verplicht: account.externalRequired,
       beginstand: account.beginningBalance,
+      standaard_btw_percentage: account.defaultVatRate,
+      ...(account.externalRequired
+        ? { externe_beginstanden: account.externalBalances }
+        : {}),
     }),
   });
   const index = ledgerAccounts.findIndex((item) => item.id === saved.id);
   if (index < 0) throw new Error("Grootboekrekening niet meer beschikbaar.");
   const updatedAccount = mapLedgerAccount(saved);
   ledgerAccounts.splice(index, 1, updatedAccount);
+  if (account.externalRequired) {
+    externeBeginstanden.value = [
+      ...externeBeginstanden.value.filter(
+        (item) => String(item.grootboekrekening_id) !== String(account.id),
+      ),
+      ...saved.externe_beginstanden.map((item) => ({
+        ...item,
+        grootboekrekening_id: account.id,
+      })),
+    ];
+  }
 
   if (previousCode !== updatedAccount.code) {
     const replaceAccountCode = (lines) => {
@@ -2070,6 +2227,7 @@ async function updateAccountRoleSettings(settings) {
       bankAccountId: settings.bankAccountId || null,
       fiscalYear: settings.fiscalYear,
       invoiceStartNumber: settings.invoiceStartNumber,
+      paymentTermDays: settings.paymentTermDays,
       salesAccountIds: settings.salesAccountIds,
     }),
   });
@@ -2079,28 +2237,49 @@ async function updateAccountRoleSettings(settings) {
   return saved;
 }
 
-async function addPurchaseInvoice(invoice) {
+async function getPurchaseInvoice(id) {
+  return apiRequest(`/inkoopfacturen/${id}`);
+}
+
+async function addPurchaseInvoice(invoice, id = null) {
   if (!supplierLedgerAccount.value) {
     throw new Error("Er is geen crediteurenrekening ingesteld in het grootboek.");
   }
-  const saved = await apiRequest("/inkoopfacturen", {
-    method: "POST",
+  const saved = await apiRequest(id === null ? "/inkoopfacturen" : `/inkoopfacturen/${id}`, {
+    method: id === null ? "POST" : "PATCH",
     body: JSON.stringify({
       ...invoice,
       crediteurenrekening_id: supplierLedgerAccount.value.id,
-      voorbelasting_rekening_id: inputVatAccount.value?.id ?? null,
+      voorbelasting_rekening_id: vatAccount.value?.id ?? null,
     }),
   });
-  purchaseInvoices.value.unshift(saved);
+  const invoiceIndex = purchaseInvoices.value.findIndex((item) => Number(item.id) === Number(saved.id));
+  if (invoiceIndex >= 0) purchaseInvoices.value.splice(invoiceIndex, 1, saved);
+  else purchaseInvoices.value.unshift(saved);
   purchaseInvoicesLoadError.value = "";
-  ledgerEntries.value.unshift({
+  const posting = {
     ...saved.journaalpost,
     reference: saved.factuurnummer,
     vatRate: 0,
     amountIncludesVat: false,
     entryMode: "purchaseInvoice",
-  });
-  notify("Inkoopfactuur opgeslagen en geboekt.");
+  };
+  const postingIndex = ledgerEntries.value.findIndex((entry) => Number(entry.id) === Number(posting.id));
+  if (postingIndex >= 0) ledgerEntries.value.splice(postingIndex, 1, posting);
+  else ledgerEntries.value.unshift(posting);
+  notify(id === null ? "Inkoopfactuur opgeslagen en geboekt." : "Inkoopfactuur en journaalpost bijgewerkt.");
+}
+
+async function removePurchaseInvoice(invoice) {
+  if (!window.confirm(`Inkoopfactuur ${invoice.factuurnummer} en de bijbehorende journaalpost verwijderen?`)) return;
+  try {
+    await apiRequest(`/inkoopfacturen/${invoice.id}`, { method: "DELETE" });
+    purchaseInvoices.value = purchaseInvoices.value.filter((item) => Number(item.id) !== Number(invoice.id));
+    ledgerEntries.value = ledgerEntries.value.filter((entry) => Number(entry.id) !== Number(invoice.journaalpost_id));
+    notify(`Inkoopfactuur ${invoice.factuurnummer} verwijderd.`);
+  } catch (error) {
+    notify(`Inkoopfactuur verwijderen mislukt: ${error.message}`);
+  }
 }
 
 onMounted(async () => {
@@ -2123,6 +2302,7 @@ onMounted(async () => {
     }
 
     externen.value = data.externen ?? [];
+    externeBeginstanden.value = data.externeBeginstanden ?? [];
 
     accountRoleSettings.value = suggestedAccountRoleSettings();
     try {
@@ -2133,6 +2313,7 @@ onMounted(async () => {
             ...suggestedAccountRoleSettings(),
             fiscalYear: savedSettings.fiscalYear,
             invoiceStartNumber: savedSettings.invoiceStartNumber,
+            paymentTermDays: savedSettings.paymentTermDays,
           };
     } catch (error) {
       accountRoleSettingsLoadError.value = error.message;
@@ -2148,21 +2329,26 @@ onMounted(async () => {
         paid: "Betaald",
         overdue: "Te laat",
         cancelled: "Concept",
+        open: "Openstaand",
+        unknown: "Onbekend",
       };
       const linesByInvoice = new Map();
       for (const line of data.factuurregels || []) {
         const lines = linesByInvoice.get(line.factuur_id) || [];
         lines.push({
+          id: line.id,
           description: line.omschrijving,
           account: line.rekeningcode,
           netAmount: line.netto_bedrag,
           productId: line.product_dienst_id ?? "",
-          quantity: line.aantal ?? 1,
+          quantity: line.aantal,
           unit: line.eenheid ?? "",
-          unitPrice: line.stukprijs ?? line.netto_bedrag,
+          unitPrice: line.stukprijs,
           vatRate: line.btw_percentage,
           vatAmount: line.btw_bedrag,
-          total: Number(line.netto_bedrag) + Number(line.btw_bedrag),
+          total: line.vermeld_bedrag ?? (line.netto_bedrag != null && line.btw_bedrag != null
+            ? Number(line.netto_bedrag) + Number(line.btw_bedrag)
+            : null),
         });
         linesByInvoice.set(line.factuur_id, lines);
       }
@@ -2183,10 +2369,14 @@ onMounted(async () => {
         lines: linesByInvoice.get(invoice.id) || [],
         dateIso: invoice.factuurdatum.slice(0, 10),
         date: shortDate(invoice.factuurdatum.slice(0, 10)),
+        dueIso: invoice.vervaldatum?.slice(0, 10) ?? null,
         due: invoice.vervaldatum ? shortDate(invoice.vervaldatum.slice(0, 10)) : "",
         amount: invoice.totaal,
         status: statusMap[invoice.status] || "Concept",
         statusCode: invoice.status,
+        isReconstructed: Boolean(invoice.gereconstrueerd),
+        journalEntryId: invoice.journaalpost_id,
+        paymentDate: invoice.betaaldatum?.slice(0, 10) ?? "",
       }));
     }
 
@@ -2212,7 +2402,7 @@ onMounted(async () => {
         sequence: entry.regelnummer ?? null,
         date: entry.boekdatum.slice(0, 10),
         description: entry.omschrijving,
-        reference: "—",
+        reference: entry.referentie ?? "",
         vatRate: (linesByEntry.get(entry.id) || [])
           .find((line) => line.vatRate !== null && line.vatRate !== undefined)
           ?.vatRate ?? 0,
@@ -2223,9 +2413,12 @@ onMounted(async () => {
     }
 
     for (const invoice of invoices.value) {
+      if (invoice.isReconstructed) continue;
       const postingNumber = `VF-${invoice.number}`;
       const existingPosting = ledgerEntries.value.find(
-        (entry) => entry.number.toLowerCase() === postingNumber.toLowerCase(),
+        (entry) => invoice.journalEntryId
+          ? Number(entry.id) === Number(invoice.journalEntryId)
+          : entry.number.toLowerCase() === postingNumber.toLowerCase(),
       );
       if (existingPosting) {
         existingPosting.entryMode = "invoice";
@@ -2233,6 +2426,11 @@ onMounted(async () => {
         continue;
       }
 
+      if (invoice.journalEntryId) {
+        console.warn(`De journaalpost van factuur ${invoice.number} ontbreekt.`);
+        notify(`De journaalpost van factuur ${invoice.number} ontbreekt.`);
+        continue;
+      }
       const posting = createInvoicePosting(invoice);
       if (posting) ledgerEntries.value.push(posting);
     }
@@ -2250,6 +2448,8 @@ onMounted(async () => {
   } catch (error) {
     purchaseInvoicesLoadError.value = error.message;
     console.warn("Inkoopfacturen konden niet worden geladen:", error.message);
+  } finally {
+    purchaseInvoicesLoading.value = false;
   }
 
   try {
@@ -2288,11 +2488,10 @@ provide("bookkeeping", {
   editingBookNumber,
   journalForm,
   activeBankImportId,
+  editingBankImportId,
   splitJournalDraft,
   emailInvoice,
   emailRecipient,
-  connected,
-  syncing,
   bankImportEntries,
   bankImportLoadError,
   bankImportLoading,
@@ -2309,7 +2508,9 @@ provide("bookkeeping", {
   invoices,
   purchaseInvoices,
   purchaseInvoicesLoadError,
+  getPurchaseInvoice,
   addPurchaseInvoice,
+  removePurchaseInvoice,
   transactions,
   rubrieken,
   ledgerAccounts,
@@ -2324,9 +2525,11 @@ provide("bookkeeping", {
   openInvoiceAccountModal,
   openInvoiceProductModal,
   selectInvoiceProduct,
+  selectInvoiceAccount,
   saveProduct,
   removeProduct,
   externen,
+  externeBeginstanden,
   updateExternal,
   ledgerEntries,
   navItems,
@@ -2358,6 +2561,11 @@ provide("bookkeeping", {
   debtorOpenTotal,
   creditorOpenTotal,
   filteredLedgerRows,
+  journalNavigationTarget,
+  bankNavigationTarget,
+  invoiceNavigationTarget,
+  forcedJournalRowKey,
+  navigateToJournalRow,
   notify,
   openEmail,
   updateInvoiceEmail,
@@ -2366,8 +2574,11 @@ provide("bookkeeping", {
   addInvoiceLine,
   removeInvoiceLine,
   editInvoice,
+  updateReconstructedInvoiceDetails,
+  removeInvoice,
   resetInvoiceForm,
   nextInvoiceNumber,
+  updateInvoiceNumber,
   addInvoice,
   addExternal,
   addJournalLine,
@@ -2378,10 +2589,12 @@ provide("bookkeeping", {
   removeJournalEntry,
   resetJournalForm,
   addJournalEntry,
-  connectBank,
-  syncBank,
   importBankXml,
   bookBankTransaction,
+  navigateToBankTransaction,
+  navigateToInvoice,
+  editBankTransaction,
+  removeBankPosting,
   downloadReport,
 });
 </script>

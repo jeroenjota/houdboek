@@ -1,5 +1,5 @@
 <script setup>
-import { inject, ref, watch } from "vue";
+import { computed, inject, ref, watch } from "vue";
 import { Building2 } from "@lucide/vue";
 import FooterInfo from "../components/FooterInfo.vue";
 
@@ -17,11 +17,11 @@ const {
 
 const form = ref({ ...companyDetails.value });
 const accountRoleForm = ref({
-  inputVatAccountId: "",
-  outputVatAccountId: "",
+  vatAccountId: "",
   bankAccountId: "",
   fiscalYear: new Date().getFullYear(),
   invoiceStartNumber: 1,
+  paymentTermDays: null,
   salesAccountIds: [],
 });
 const dirty = ref(false);
@@ -31,6 +31,9 @@ const accountRoleSettingsSaving = ref(false);
 const readingLogo = ref(false);
 const formError = ref("");
 const accountRoleSettingsError = ref("");
+const vatSettingsMismatch = computed(() =>
+  accountRoleSettings.value.inputVatAccountId !== accountRoleSettings.value.outputVatAccountId,
+);
 
 watch(
   companyDetails,
@@ -45,11 +48,13 @@ watch(
   (settings) => {
     if (!accountRoleSettingsDirty.value) {
       accountRoleForm.value = {
-        inputVatAccountId: settings.inputVatAccountId,
-        outputVatAccountId: settings.outputVatAccountId,
+        vatAccountId: settings.inputVatAccountId === settings.outputVatAccountId
+          ? settings.inputVatAccountId
+          : "",
         bankAccountId: settings.bankAccountId,
         fiscalYear: settings.fiscalYear,
         invoiceStartNumber: settings.invoiceStartNumber,
+        paymentTermDays: settings.paymentTermDays,
         salesAccountIds: [...settings.salesAccountIds],
       };
     }
@@ -109,13 +114,17 @@ async function saveAccountRoleSettings() {
   accountRoleSettingsSaving.value = true;
   accountRoleSettingsError.value = "";
   try {
-    const saved = await updateAccountRoleSettings(accountRoleForm.value);
+    const saved = await updateAccountRoleSettings({
+      ...accountRoleForm.value,
+      inputVatAccountId: accountRoleForm.value.vatAccountId,
+      outputVatAccountId: accountRoleForm.value.vatAccountId,
+    });
     accountRoleForm.value = {
-      inputVatAccountId: saved.inputVatAccountId,
-      outputVatAccountId: saved.outputVatAccountId,
+      vatAccountId: saved.inputVatAccountId,
       bankAccountId: saved.bankAccountId,
       fiscalYear: saved.fiscalYear,
       invoiceStartNumber: saved.invoiceStartNumber,
+      paymentTermDays: saved.paymentTermDays,
       salesAccountIds: [...saved.salesAccountIds],
     };
     accountRoleSettingsDirty.value = false;
@@ -139,16 +148,9 @@ async function saveAccountRoleSettings() {
     @input="dirty = true"
     @submit.prevent="saveDetails">
     <section class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) col-span-1 rounded-xl border p-2">
-      <div class="mb-5 flex items-center gap-3">
-        <span
-          class="bg-(--color-input-bg) text-(--color-primary) flex h-9 w-9 items-center justify-center rounded-lg">
-          <Building2 :size="17" />
-        </span>
+      <div class="mb-2 flex items-center gap-3">
         <div>
           <h2 class="text-(--color-primary) text-base font-semibold">Bedrijf</h2>
-          <p class="text-surface mt-0.5 text-xs">
-            Naam en officiële registraties
-          </p>
         </div>
       </div>
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -187,7 +189,7 @@ async function saveAccountRoleSettings() {
       </div>
     </section>
     <section class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) col-span-1 rounded-xl border p-2">
-      <h2 class="text-(--color-primary) mb-4 text-base font-semibold">Adres</h2>
+      <h2 class="text-(--color-primary) mb-2 text-base font-semibold">Adres</h2>
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <label class="form-label sm:col-span-2">
           Straat
@@ -273,7 +275,7 @@ async function saveAccountRoleSettings() {
     </section>
 
     <section class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) col-span-2 rounded-xl border p-2">
-      <h2 class="text-(--color-primary) mb-4 text-base font-semibold">Contact en bank</h2>
+      <h2 class="text-(--color-primary) mb-2 text-base font-semibold">Contact en bank</h2>
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <label class="form-label">
           IBAN
@@ -361,13 +363,24 @@ async function saveAccountRoleSettings() {
             required />
         </label>
         <label class="form-label">
-          Start nummer
+          Startnummer
           <input
             v-model.number="accountRoleForm.invoiceStartNumber"
             class="form-input"
             type="number"
             min="1"
             max="999999999"
+            step="1"
+            required />
+        </label>
+        <label class="form-label">
+          Betaaltermijn
+          <input
+            v-model.number="accountRoleForm.paymentTermDays"
+            class="form-input"
+            type="number"
+            min="0"
+            max="65535"
             step="1"
             required />
         </label>
@@ -384,23 +397,11 @@ async function saveAccountRoleSettings() {
           </select>
         </label>
         <label class="form-label col-span-3">
-          Te vorderen btw
-          <select v-model="accountRoleForm.inputVatAccountId" class="form-input">
+          Btw-verzamelrekening
+          <select v-model="accountRoleForm.vatAccountId" class="form-input">
             <option value="">Niet ingesteld</option>
             <option
-              v-for="account in ledgerAccounts"
-              :key="account.id"
-              :value="String(account.id)">
-              {{ account.code }} — {{ account.name }}
-            </option>
-          </select>
-        </label>
-        <label class="form-label col-span-3">
-          Af te dragen btw
-          <select v-model="accountRoleForm.outputVatAccountId" class="form-input">
-            <option value="">Niet ingesteld</option>
-            <option
-              v-for="account in ledgerAccounts"
+              v-for="account in ledgerAccounts.filter((item) => item.category === 'BALANS' && !item.externalRequired)"
               :key="account.id"
               :value="String(account.id)">
               {{ account.code }} — {{ account.name }}
@@ -408,7 +409,13 @@ async function saveAccountRoleSettings() {
           </select>
         </label>
       </div>
-
+      <p v-if="vatSettingsMismatch" class="text-xs text-[#a46e48]">
+        De bestaande btw-rekeningen verschillen. Kies en bewaar één btw-verzamelrekening.
+      </p>
+      <p class="text-xs">
+        Btw op inkoop en verkoop wordt op de verzamelrekening geboekt.
+        De overboeking naar BTWV gebeurt handmatig.
+      </p>
 
       <fieldset>
         <h2 class="">
@@ -442,7 +449,8 @@ async function saveAccountRoleSettings() {
         {{ accountRoleSettingsLoadError }} Voer zo nodig migraties
         <code>006_boekhoudinstellingen.sql</code>,
         <code>011_bankrekening_en_extern_iban.sql</code> en daarna
-        <code>013_factuurnummer_instellingen.sql</code> uit.
+        <code>013_factuurnummer_instellingen.sql</code> en
+        <code>019_betaaltermijn.sql</code> uit.
       </p>
       <p
         v-if="accountRoleSettingsError"

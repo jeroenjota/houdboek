@@ -42,7 +42,7 @@ const {
     <p
       class="mx-auto mt-2 max-w-92.5 text-xs leading-relaxed text-slate-500">
       Dit onderdeel is nog niet ingericht in de eerste MVP. Je kunt wel
-      alvast facturen maken en de demo-bankkoppeling bekijken.
+      alvast facturen maken en bankafschriften importeren.
     </p>
     <button
       class="primary-button mt-5 inline-flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold text-(--color-surface)"

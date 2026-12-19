@@ -1,18 +1,23 @@
 <script setup>
-import { computed, inject, ref } from "vue";
+import { computed, inject, onMounted, ref } from "vue";
 import DataTable from "../components/DataTable.vue";
 import FooterInfo from "../components/FooterInfo.vue";
 import CreatePurchaseInvoiceModal from "../components/CreatePurchaseInvoiceModal.vue";
+import InvoicePreviewModal from "../components/InvoicePreviewModal.vue";
+import { invoiceDueDate } from "../invoiceDueDate.mjs";
 import {
   Check,
   ChevronLeft,
   ChevronRight,
   CircleHelp,
+  FileText,
   Filter,
   Mail,
   Pencil,
   Plus,
   Search,
+  Trash2,
+  X,
 } from "@lucide/vue";
 
 const {
@@ -21,6 +26,7 @@ const {
   invoices,
   purchaseInvoices,
   purchaseInvoicesLoadError,
+  removePurchaseInvoice,
   money,
   shortDate,
   statusClass,
@@ -29,14 +35,92 @@ const {
   notify,
   openEmail,
   editInvoice,
+  updateReconstructedInvoiceDetails,
+  accountRoleSettings,
+  accountRoleSettingsLoading,
+  accountRoleSettingsLoadError,
+  removeInvoice,
   resetInvoiceForm,
+  invoiceNavigationTarget,
 } = inject("bookkeeping");
 
 const invoiceType = ref("verkoop");
 const showPurchaseModal = ref(false);
+const editingPurchaseInvoice = ref(null);
+const reconstructedInvoice = ref(null);
+const reconstructedForm = ref(null);
+const reconstructedError = ref("");
+const savingReconstructed = ref(false);
+const invoicePreview = ref(null);
 const purchaseQuery = ref("");
+function openReconstructedInvoice(invoice) {
+  reconstructedInvoice.value = invoice;
+  reconstructedForm.value = {
+    ontvanger_email: invoice.email ?? "",
+    vervaldatum: invoice.dueIso ?? "",
+    regels: invoice.lines.map((line) => ({ id: line.id, omschrijving: line.description })),
+  };
+  reconstructedError.value = "";
+}
+function calculateReconstructedDueDate() {
+  try {
+    if (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value) {
+      throw new Error("De boekhoudinstellingen zijn niet beschikbaar.");
+    }
+    reconstructedForm.value.vervaldatum = invoiceDueDate(
+      reconstructedInvoice.value.dateIso, accountRoleSettings.value.paymentTermDays,
+    );
+    reconstructedError.value = "";
+  } catch (error) {
+    reconstructedError.value = error.message;
+  }
+}
+async function saveReconstructedDetails() {
+  if (savingReconstructed.value) return;
+  savingReconstructed.value = true;
+  reconstructedError.value = "";
+  try {
+    await updateReconstructedInvoiceDetails(reconstructedInvoice.value, {
+      ...reconstructedForm.value,
+      vervaldatum: reconstructedForm.value.vervaldatum || null,
+    });
+    reconstructedInvoice.value = null;
+  } catch (error) {
+    reconstructedError.value = `Factuurgegevens opslaan mislukt: ${error.message}`;
+  } finally {
+    savingReconstructed.value = false;
+  }
+}
+function editPurchaseInvoice(invoice) {
+  editingPurchaseInvoice.value = invoice;
+  showPurchaseModal.value = true;
+}
+onMounted(() => {
+  const target = invoiceNavigationTarget.value;
+  if (!target) return;
+  invoiceNavigationTarget.value = null;
+  invoiceType.value = target.type;
+  if (target.type === "inkoop") {
+    purchaseQuery.value = target.number;
+    const invoice = purchaseInvoices.value.find(
+      (item) => Number(item.id) === Number(target.id),
+    );
+    if (invoice) editPurchaseInvoice(invoice);
+    else notify(`Inkoopfactuur ${target.number} is niet meer beschikbaar.`);
+    return;
+  }
+  const invoice = invoices.value.find((item) => item.number === target.number);
+  if (!invoice) {
+    notify(`Factuur ${target.number} is niet meer beschikbaar.`);
+  } else if (invoice.isReconstructed) {
+    openReconstructedInvoice(invoice);
+  } else {
+    editInvoice(invoice.number);
+  }
+});
 const activeQuery = computed({
-  get: () => invoiceType.value === "verkoop" ? query.value : purchaseQuery.value,
+  get: () =>
+    invoiceType.value === "verkoop" ? query.value : purchaseQuery.value,
   set: (value) => {
     if (invoiceType.value === "verkoop") query.value = value;
     else purchaseQuery.value = value;
@@ -53,11 +137,21 @@ const filteredPurchaseInvoices = computed(() => {
 });
 const paidTotal = computed(() =>
   invoices.value
-    .filter((invoice) => invoice.status === "Betaald")
+    .filter((invoice) => {
+      if (invoice.status !== "Betaald") return false;
+      if (!invoice.paymentDate) return true;
+      const now = new Date();
+      const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      return invoice.paymentDate.startsWith(month);
+    })
     .reduce((sum, invoice) => sum + invoice.amount, 0),
 );
 const openInvoiceCount = computed(
-  () => invoices.value.filter((invoice) => invoice.status !== "Betaald").length,
+  () =>
+    invoices.value.filter(
+      (invoice) =>
+        invoice.status !== "Betaald" && invoice.status !== "Onbekend",
+    ).length,
 );
 </script>
 
@@ -65,11 +159,32 @@ const openInvoiceCount = computed(
   <div class="flex h-[calc(100dvh-5.25rem)] min-h-0 flex-col">
     <header
       class="mb-2 flex shrink-0 flex-wrap items-end justify-between gap-4">
-      <div>
+      <div class="flex shrink-0 gap-2">
         <h1 class="text-2xl font-semibold tracking-[-1.1px]">Facturen</h1>
-        <p class="mt-1 text-xs text-slate-100">
-          Beheer je verkoop- en inkoopfacturen.
-        </p>
+        <div class="mb-3 pl-3">
+          <button
+            type="button"
+            class="rounded-lg border px-3 py-2 text-xs font-semibold"
+            :class="
+              invoiceType === 'verkoop'
+                ? 'bg-(--color-table-background) text-(--color-primary)'
+                : ''
+            "
+            @click="invoiceType = 'verkoop'">
+            Verkoopfacturen
+          </button>
+          <button
+            type="button"
+            class="ml-3 rounded-lg border px-3 py-2 text-xs font-semibold"
+            :class="
+              invoiceType === 'inkoop'
+                ? 'bg-(--color-table-background) text-(--color-primary)'
+                : ''
+            "
+            @click="invoiceType = 'inkoop'">
+            Inkoopfacturen
+          </button>
+        </div>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <label
@@ -97,176 +212,332 @@ const openInvoiceCount = computed(
               resetInvoiceForm();
               showInvoiceModal = true;
             } else {
+              editingPurchaseInvoice = null;
               showPurchaseModal = true;
             }
           ">
-          <Plus :size="16" /> {{ invoiceType === "verkoop" ? "Nieuwe verkoopfactuur" : "Nieuwe inkoopfactuur" }}
+          <Plus :size="16" />
+          {{
+            invoiceType === "verkoop"
+              ? "Nieuwe verkoopfactuur"
+              : "Nieuwe inkoopfactuur"
+          }}
         </button>
       </div>
     </header>
-    <div class="mb-3 flex shrink-0 gap-2">
-      <button type="button" class="rounded-lg border px-3 py-2 text-xs font-semibold" :class="invoiceType === 'verkoop' ? 'bg-(--color-table-background) text-(--color-primary)' : ''" @click="invoiceType = 'verkoop'">Verkoopfacturen</button>
-      <button type="button" class="rounded-lg border px-3 py-2 text-xs font-semibold" :class="invoiceType === 'inkoop' ? 'bg-(--color-table-background) text-(--color-primary)' : ''" @click="invoiceType = 'inkoop'">Inkoopfacturen</button>
-    </div>
     <template v-if="invoiceType === 'verkoop'">
-    <section
-      class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
-      <div
-        class="border-(--color-border) flex shrink-0 items-center gap-2 border-b px-5 py-3">
-        <h2 class="text-(--color-primary) text-base font-semibold">
-          Alle facturen
-        </h2>
-        <span
-          class="bg-(--color-input-bg) rounded-full px-2 py-0.5 text-xs text-slate-600">
-          {{ filteredInvoices.length }}
-        </span>
-      </div>
-      <DataTable class="min-h-0 flex-1 px-2" table-class="min-w-[700px]">
-        <thead>
-          <tr class="table-head border-(--color-border)">
-            <th>FACTUUR</th>
-            <th>KLANT</th>
-            <th>DATUM</th>
-            <th>VERVALDATUM</th>
-            <th>BEDRAG</th>
-            <th>STATUS</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="invoice in filteredInvoices"
-            :key="invoice.number"
-            class="table-row">
-            <td class="text-(--color-primary) font-medium">
-              {{ invoice.number
-              }}
-              <!-- <span
+      <section
+        class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
+        <div
+          class="border-(--color-border) flex shrink-0 items-center gap-2 border-b px-5 py-3">
+          <h2 class="text-(--color-primary) text-base font-semibold">
+            Alle facturen
+          </h2>
+          <span
+            class="bg-(--color-input-bg) rounded-full px-2 py-0.5 text-xs text-slate-600">
+            {{ filteredInvoices.length }}
+          </span>
+        </div>
+        <DataTable class="min-h-0 flex-1 px-2" table-class="min-w-[700px]">
+          <thead>
+            <tr class="table-head border-(--color-border)">
+              <th>FACTUUR</th>
+              <th>KLANT</th>
+              <th>DATUM</th>
+              <th>VERVALDATUM</th>
+              <th>BEDRAG</th>
+              <th>STATUS</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="invoice in filteredInvoices"
+              :key="invoice.number"
+              class="table-row">
+              <td class="text-(--color-primary) font-medium">
+                {{ invoice.number }}
+                <!-- <span
                 class="mt-0.5 block text-xs font-normal text-slate-500"
                 >{{ invoice.description }}</span -->
-              
-            </td>
-            <td>
-              <span class="flex items-center gap-2"
-                ><i
-                  class="avatar avatar-sm"
-                  :class="`avatar-${invoice.color}`"
-                  >{{ invoice.initials }}</i
-                >{{ invoice.customer }}</span
-              >
-            </td>
-            <td>{{ invoice.date }}</td>
-            <td>{{ invoice.due }}</td>
-            <td class="text-(--color-primary) font-semibold">
-              {{ money(invoice.amount) }}
-            </td>
-            <td>
-              <span
-                class="status-pill"
-                :class="`pill-${statusClass(invoice.status)}`"
-                ><i
-                  class="status-dot"
-                  :class="`status-${statusClass(invoice.status)}`"></i
-                >{{ invoice.status }}</span
-              >
-            </td>
-            <td>
-              <span class="flex items-center justify-end">
-                <button
-                  v-if="invoice.lines?.length"
-                  class="table-action"
-                  :aria-label="`Factuur ${invoice.number} aanpassen`"
-                  title="Factuur aanpassen"
-                  @click="editInvoice(invoice.number)">
-                  <Pencil :size="13" />
-                </button>
-                <button
-                  v-if="invoice.status === 'Betaald'"
-                  class="table-action"
-                  @click="notify(`${invoice.number} is betaald.`)">
-                  <Check :size="14" /></button
-                ><button
-                  v-else
-                  class="table-action"
-                  title="Mail factuur (demo)"
-                  @click="openEmail(invoice)">
-                  <Mail :size="14" />
-                </button>
-              </span>
-            </td>
-          </tr>
-          <tr v-if="!filteredInvoices.length">
-            <td
-              colspan="7"
-              class="py-12 text-center text-xs text-slate-600">
-              Geen facturen gevonden.
-            </td>
-          </tr>
-        </tbody>
-      </DataTable>
-      <div
-        class="border-(--color-border) flex shrink-0 items-center justify-between border-t px-5 py-3 text-xs text-slate-600">
-        <span>
-          {{ filteredInvoices.length }} van {{ invoices.length }} facturen
-        </span>
-        <div class="flex items-center gap-2">
-          <button
-            type="button"
-            class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) rounded-md border p-1"
-            aria-label="Vorige pagina">
-            <ChevronLeft :size="14" />
-          </button>
-          <span>Pagina 1 van 1</span>
-          <button
-            type="button"
-            class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) rounded-md border p-1"
-            aria-label="Volgende pagina">
-            <ChevronRight :size="14" />
-          </button>
+              </td>
+              <td>
+                <span class="flex items-center gap-2"
+                  ><i
+                    class="avatar avatar-sm"
+                    :class="`avatar-${invoice.color}`"
+                    >{{ invoice.initials }}</i
+                  >{{ invoice.customer }}</span
+                >
+              </td>
+              <td>{{ invoice.date }}</td>
+              <td>{{ invoice.due }}</td>
+              <td class="text-(--color-primary) font-semibold">
+                {{ money(invoice.amount) }}
+              </td>
+              <td>
+                <span
+                  class="status-pill"
+                  :class="`pill-${statusClass(invoice.status)}`"
+                  ><i
+                    class="status-dot"
+                    :class="`status-${statusClass(invoice.status)}`"></i
+                  >{{ invoice.status }}</span
+                >
+              </td>
+              <td>
+                <span class="flex items-center justify-end gap-2">
+                  <button
+                    class="table-action"
+                    :aria-label="`Afdrukvoorbeeld factuur ${invoice.number}`"
+                    title="Factuur afdrukken / PDF"
+                    @click="invoicePreview = invoice">
+                    <FileText :size="14" />
+                  </button>
+                  <button
+                    v-if="invoice.isReconstructed"
+                    class="table-action"
+                    :aria-label="`Factuur ${invoice.number} aanpassen`"
+                    title="Gereconstrueerde factuur aanpassen"
+                    @click="openReconstructedInvoice(invoice)">
+                    <Pencil :size="13" />
+                  </button>
+                  <button
+                    v-else-if="invoice.lines?.length"
+                    class="table-action"
+                    :aria-label="`Factuur ${invoice.number} aanpassen`"
+                    title="Factuur financieel aanpassen"
+                    @click="editInvoice(invoice.number)">
+                    <Pencil :size="13" />
+                  </button>
+                  <button
+                    v-if="!invoice.isReconstructed"
+                    class="table-action text-[#a46e48]"
+                    :aria-label="`Factuur ${invoice.number} verwijderen`"
+                    title="Factuur verwijderen"
+                    @click="removeInvoice(invoice.number)">
+                    <Trash2 :size="14" />
+                  </button>
+                  <button
+                    v-if="invoice.status === 'Betaald'"
+                    class="table-action"
+                    @click="notify(`${invoice.number} is betaald.`)">
+                    <Check :size="14" /></button
+                  ><button
+                    v-else
+                    class="table-action"
+                    title="Mail factuur (demo)"
+                    @click="openEmail(invoice)">
+                    <Mail :size="14" />
+                  </button>
+                </span>
+              </td>
+            </tr>
+            <tr v-if="!filteredInvoices.length">
+              <td colspan="7" class="py-12 text-center text-xs text-slate-600">
+                Geen facturen gevonden.
+              </td>
+            </tr>
+          </tbody>
+        </DataTable>
+        <div
+          class="border-(--color-border) flex shrink-0 items-center justify-between border-t px-5 py-3 text-xs text-slate-600">
+          <span>
+            {{ filteredInvoices.length }} van {{ invoices.length }} facturen
+          </span>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) rounded-md border p-1"
+              aria-label="Vorige pagina">
+              <ChevronLeft :size="14" />
+            </button>
+            <span>Pagina 1 van 1</span>
+            <button
+              type="button"
+              class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) rounded-md border p-1"
+              aria-label="Volgende pagina">
+              <ChevronRight :size="14" />
+            </button>
+          </div>
         </div>
-      </div>
-    </section>
-    <p class="mt-2 flex shrink-0 items-center gap-1.5 text-xs text-slate-100">
-      <CircleHelp :size="13" /> Mailen en downloaden zijn in deze MVP nog
-      demo-acties.
-    </p>
-    <FooterInfo
-      footer-title="Factuuroverzicht"
-      :footer-text-items="[
-        `Totaal openstaand ${money(openAmount)}`,
-        `Betaald deze maand ${money(paidTotal)}`,
-        `Open facturen ${openInvoiceCount}`,
-      ]"
-      :footer-right-text="`Totaal: ${invoices.length}`" />
+      </section>
+      <p class="mt-2 flex shrink-0 items-center gap-1.5 text-xs text-slate-100">
+        <CircleHelp :size="13" /> Afdrukken of opslaan als PDF gaat via de browser. Mailen is een demo-actie.
+      </p>
+      <FooterInfo
+        footer-title="Factuuroverzicht"
+        :footer-text-items="[
+          `Totaal openstaand ${money(openAmount)}`,
+          `Betaald deze maand ${money(paidTotal)}`,
+          `Open facturen ${openInvoiceCount}`,
+        ]"
+        :footer-right-text="`Totaal: ${invoices.length}`" />
     </template>
     <template v-else>
-      <section class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
-        <div class="border-(--color-border) flex shrink-0 items-center gap-2 border-b px-5 py-3">
+      <section
+        class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
+        <div
+          class="border-(--color-border) flex shrink-0 items-center gap-2 border-b px-5 py-3">
           <h2 class="text-base font-semibold">Inkoopfacturen</h2>
-          <span class="bg-(--color-input-bg) rounded-full px-2 py-0.5 text-xs">{{ filteredPurchaseInvoices.length }}</span>
+          <span
+            class="bg-(--color-input-bg) rounded-full px-2 py-0.5 text-xs"
+            >{{ filteredPurchaseInvoices.length }}</span
+          >
         </div>
-        <p v-if="purchaseInvoicesLoadError" class="m-4 rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs text-[#a46e48]">
-          Inkoopfacturen konden niet worden geladen: {{ purchaseInvoicesLoadError }}.
-          Controleer of migratie 012 is uitgevoerd en ververs de pagina.
+        <p
+          v-if="purchaseInvoicesLoadError"
+          class="m-4 rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs text-[#a46e48]">
+          Inkoopfacturen konden niet worden geladen:
+          {{ purchaseInvoicesLoadError }}. Controleer of migratie 012 is
+          uitgevoerd en ververs de pagina.
         </p>
-        <DataTable v-else class="min-h-0 flex-1 px-2" table-class="min-w-[700px]">
-          <thead><tr class="table-head border-(--color-border)"><th>FACTUUR</th><th>LEVERANCIER</th><th>DATUM</th><th>VERVALDATUM</th><th>BEDRAG</th><th>STATUS</th></tr></thead>
+        <DataTable
+          v-else
+          class="min-h-0 flex-1 px-2"
+          table-class="min-w-[700px]">
+          <thead>
+            <tr class="table-head border-(--color-border)">
+              <th>FACTUUR</th>
+              <th>LEVERANCIER</th>
+              <th>DATUM</th>
+              <th>VERVALDATUM</th>
+              <th>BEDRAG</th>
+              <th>STATUS</th>
+              <th></th>
+            </tr>
+          </thead>
           <tbody>
-            <tr v-for="invoice in filteredPurchaseInvoices" :key="invoice.id" class="table-row">
+            <tr
+              v-for="invoice in filteredPurchaseInvoices"
+              :key="invoice.id"
+              class="table-row">
               <td class="font-medium">{{ invoice.factuurnummer }}</td>
               <td>{{ invoice.leverancier_naam }}</td>
               <td>{{ shortDate(invoice.factuurdatum.slice(0, 10)) }}</td>
               <td>{{ shortDate(invoice.vervaldatum.slice(0, 10)) }}</td>
               <td class="font-semibold">{{ money(invoice.totaal) }}</td>
-              <td><span class="status-pill pill-openstaand">Openstaand</span></td>
+              <td>
+                <span class="status-pill pill-openstaand">Openstaand</span>
+              </td>
+              <td class="text-right">
+                <button
+                  class="table-action"
+                  :aria-label="`Inkoopfactuur ${invoice.factuurnummer} aanpassen`"
+                  @click="editPurchaseInvoice(invoice)">
+                  <Pencil :size="13" />
+                </button>
+                <button
+                  class="table-action text-[#a46e48]"
+                  :aria-label="`Inkoopfactuur ${invoice.factuurnummer} verwijderen`"
+                  @click="removePurchaseInvoice(invoice)">
+                  <Trash2 :size="14" />
+                </button>
+              </td>
             </tr>
-            <tr v-if="!filteredPurchaseInvoices.length"><td colspan="6" class="py-12 text-center text-xs text-slate-600">Geen inkoopfacturen gevonden.</td></tr>
+            <tr v-if="!filteredPurchaseInvoices.length">
+              <td colspan="7" class="py-12 text-center text-xs text-slate-600">
+                Geen inkoopfacturen gevonden.
+              </td>
+            </tr>
           </tbody>
         </DataTable>
       </section>
-      <p class="mt-2 text-xs text-slate-100">Betalingen worden nog niet aan inkoopfacturen gekoppeld.</p>
-      <FooterInfo footer-title="Inkoopfacturen" :footer-text-items="[]" :footer-right-text="`Totaal: ${purchaseInvoices.length}`" />
+      <p class="mt-2 text-xs text-slate-100">
+        Betalingen worden nog niet aan inkoopfacturen gekoppeld.
+      </p>
+      <FooterInfo
+        footer-title="Inkoopfacturen"
+        :footer-text-items="[]"
+        :footer-right-text="`Totaal: ${purchaseInvoices.length}`" />
     </template>
-    <CreatePurchaseInvoiceModal :open="showPurchaseModal" @close="showPurchaseModal = false" />
+    <CreatePurchaseInvoiceModal
+      :open="showPurchaseModal"
+      :invoice="editingPurchaseInvoice"
+      @close="showPurchaseModal = false" />
+    <InvoicePreviewModal v-if="invoicePreview" :invoice="invoicePreview" @close="invoicePreview = null" />
+    <div
+      v-if="reconstructedInvoice"
+      class="modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4"
+      @click.self="reconstructedInvoice = null">
+      <section
+        class="modal-card bg-(--color-backdrop) max-w-160 max-h-[calc(100dvh-2rem)] w-full overflow-y-auto rounded-2xl p-6"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reconstructed-invoice-title">
+        <div class="mb-5 flex items-center justify-between">
+          <h2 id="reconstructed-invoice-title" class="text-lg font-semibold">
+            Factuur {{ reconstructedInvoice.number }}
+          </h2>
+          <button
+            type="button"
+            class="table-action"
+            aria-label="Sluiten"
+            @click="reconstructedInvoice = null">
+            <X :size="16" />
+          </button>
+        </div>
+        <p>
+          {{ reconstructedInvoice.customer }} · {{ reconstructedInvoice.date }}
+        </p>
+        <p class="mt-1 text-sm">
+          Financiële wijzigingen zijn geblokkeerd bij een betaalde, gekoppelde of onbekende betaalstatus.
+        </p>
+        <form @submit.prevent="saveReconstructedDetails">
+        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label class="form-label">E-mailadres
+            <input v-model.trim="reconstructedForm.ontvanger_email" class="form-input" type="email" maxlength="255" />
+          </label>
+          <label class="form-label">Vervaldatum
+            <input v-model="reconstructedForm.vervaldatum" class="form-input" type="date" />
+          </label>
+        </div>
+        <button type="button" class="mt-2 text-xs underline" @click="calculateReconstructedDueDate">
+          Bereken vervaldatum vanaf boekdatum met ingestelde betaaltermijn
+        </button>
+        <table class="mt-4 w-full text-left">
+          <thead>
+            <tr>
+              <th>Omschrijving</th>
+              <th class="text-right">Bedrag</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="(line, index) in reconstructedInvoice.lines"
+              :key="index">
+              <td><input v-model.trim="reconstructedForm.regels[index].omschrijving" class="form-input" maxlength="255" required :aria-label="`Omschrijving regel ${index + 1}`" /></td>
+              <td class="text-right">{{ money(line.total) }}</td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr>
+              <th>Totaal</th>
+              <th class="text-right">
+                {{ money(reconstructedInvoice.amount) }}
+              </th>
+            </tr>
+          </tfoot>
+        </table>
+        <p class="mt-4 text-sm">Omschrijvingen op de oorspronkelijke journaalpost blijven ongewijzigd.</p>
+        <p v-if="reconstructedInvoice.paymentDate" class="mt-1 text-sm">
+          Betaald op {{ shortDate(reconstructedInvoice.paymentDate) }}.
+        </p>
+        <p v-if="reconstructedError" role="alert" class="mt-2 text-sm text-[#a46e48]">{{ reconstructedError }}</p>
+        <div class="mt-4 flex flex-wrap justify-end gap-2">
+          <button
+            v-if="!['paid', 'unknown'].includes(reconstructedInvoice.statusCode)"
+            type="button"
+            class="button"
+            @click="editInvoice(reconstructedInvoice.number); reconstructedInvoice = null">
+            Financieel aanpassen
+          </button>
+          <button type="submit" class="primary-button h-9 rounded-lg px-4 text-xs font-semibold" :disabled="savingReconstructed">
+            {{ savingReconstructed ? "Opslaan..." : "Factuurgegevens opslaan" }}
+          </button>
+        </div>
+        </form>
+      </section>
+    </div>
   </div>
 </template>

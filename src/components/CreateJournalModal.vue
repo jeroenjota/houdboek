@@ -6,6 +6,7 @@ const {
   showJournalModal,
   editingBookNumber,
   activeBankImportId,
+  editingBankImportId,
   addJournalEntry,
   openCreateExternalModal,
   openCreateLedgerAccountModal,
@@ -70,6 +71,7 @@ const {
                 v-model="journalForm.date"
                 required
                 type="date"
+                :readonly="editingBankImportId !== null"
                 class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
             /></label>
             <label class="form-label"
@@ -80,10 +82,11 @@ const {
                 placeholder="Bijv. BK-2026-006"
             /></label>
             <label class="form-label"
-              >Referentie ><input
+              >Referentie<input
                 v-model="journalForm.reference"
+                maxlength="255"
                 class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
-                placeholder="Factuurnummer of bankreferentie"
+                placeholder="Factuurnummer"
             /></label>
             <label class="form-label sm:col-span-2"
               >Omschrijving<input

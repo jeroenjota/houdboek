@@ -1,8 +1,7 @@
 export function calculateSplitJournalVat({
   lines,
   accountForCode,
-  inputVatAccount,
-  outputVatAccount,
+  vatAccount,
 }) {
   const postingLines = [];
   const vatLines = new Map();
@@ -36,9 +35,8 @@ export function calculateSplitJournalVat({
       setError(`Regel ${index + 1} heeft geen kosten- of omzetrekening voor btw.`);
       continue;
     }
-    const vatAccount = account.vatDirection === "input" ? inputVatAccount : outputVatAccount;
     if (!vatAccount) {
-      setError(`Stel eerst de rekening voor ${account.vatDirection === "input" ? "te vorderen" : "af te dragen"} btw in.`);
+      setError("Stel eerst de btw-verzamelrekening in.");
       continue;
     }
     if (!Number.isFinite(debit) || !Number.isFinite(credit) || (debit > 0) === (credit > 0) || debit < 0 || credit < 0) {
@@ -72,7 +70,7 @@ export function calculateSplitJournalVat({
   }
 
   if (lines.some((line) => Number(line.vatRate) > 0) && lines.some((line) =>
-    line.account && [inputVatAccount?.code, outputVatAccount?.code].includes(line.account),
+    line.account && line.account === vatAccount?.code,
   )) {
     setError("Voer geen btw-rekening handmatig in als btw automatisch wordt berekend.");
   }

@@ -19,11 +19,15 @@
 - Vite proxies `/api` to the Express API. The shared in-memory app state remains the fallback/demo state and can also load and write existing `houdboek` records through `/api/startgegevens`, `/api/externen`, `/api/facturen`, and `/api/journaalposten`.
 - MariaDB tables and columns used by the API are Dutch: `grootboekrekeningen`, `externen`, `facturen`, `factuurregels`, `journaalposten`, and `journaalregels`.
 - For an existing database, run `server/migrations/001_nederlandse_tabel_en_kolomnamen.sql` once after backing it up; it assumes the table `externen` has already been renamed.
+- Run `server/migrations/020_grootboek_standaard_btw.sql` on existing databases before using ledger-account VAT defaults. The nullable default is only a suggestion for new invoice lines; it does not change existing postings or override a selected product's VAT rate.
 - `src/App.vue` is the application shell and the main state/business-logic module. It owns modals, invoices, third parties, bank state, journal entries, and derived totals.
 - `src/router/index.js` defines Dutch URL paths and maps them to the feature views. `App.vue` renders the matched route with `<RouterView />`; route metadata supplies the active Dutch page label.
 - To add or change a page link, add the route and update the `navigate` label-to-path map in `src/App.vue`. Use `navigate(...)` from the `"bookkeeping"` provider instead of mutating `activePage`.
 - `src/views/*.vue` are feature views (`Overview`, `Invoices`, `Transactions`, `Bank`, `Externals`, and `Placeholder`). They consume shared application state and actions through Vue's `provide`/`inject` API using the `"bookkeeping"` key.
-- State is intentionally demo/in-memory: all seeded data lives in `src/App.vue` and changes reset on refresh. There is no backend, persistence, or Pinia store.
+- Shared state is kept in memory in `src/App.vue`, while supported bookkeeping records are persisted through the API; there is no Pinia store.
+- Bank transactions and invoices are the sources for their linked journal entries. Create, update, and delete an invoice and its posting together in a database transaction; edit bank-linked postings through the bank source and preserve imported bank data.
+- Reconstructed sales invoices may have non-financial details corrected without changing their original D-booking. Financial edits must update the linked posting atomically and retain its identity; block them for paid invoices or other postings referencing the invoice. Protect invoice-referenced bank postings and reject changes or deletions that could invalidate payment status until payment allocation exists.
+- Run the source-booking integration test with `HOUDBOEK_DB_INTEGRATION=1 node --test server/sourceBookings.integration.test.cjs`; it needs database creation privileges and clones the configured schema into a temporary test database without copying its data.
 - The Tailwind Vite plugin is enabled in `vite.config.mjs`; Tailwind utilities are used in templates, while shared custom classes and responsive overrides live in `src/style.css`.
 
 ## State and conventions

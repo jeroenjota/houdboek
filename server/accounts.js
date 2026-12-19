@@ -173,7 +173,10 @@ export const dutchLedgerAccounts = (() => {
 
   return accountNames.map((name, index) => {
     const code = accountCodes[index];
-    const [category, normalSide, externalRequired] = classifyAccount(name);
+    const [category, normalSide, externalRequired] =
+      code === "BTWX" || code === "BTWV"
+        ? ["BALANS", "credit", 0]
+        : classifyAccount(name);
     const group =
       category === "BALANS"
         ? normalSide === "debit"

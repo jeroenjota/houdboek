@@ -1,10 +1,11 @@
 <script setup>
 import { computed, inject, ref, watch } from "vue";
 import { Plus, Trash2, X } from "@lucide/vue";
+import { applyLedgerVatDefault } from "../ledgerVatDefault.mjs";
 
-const props = defineProps({ open: Boolean });
+const props = defineProps({ open: Boolean, invoice: { type: Object, default: null } });
 const emit = defineEmits(["close"]);
-const { externen, ledgerAccounts, accountRoleSettings, addPurchaseInvoice, money } =
+const { externen, ledgerAccounts, accountRoleSettings, getPurchaseInvoice, addPurchaseInvoice, money } =
   inject("bookkeeping");
 const suppliers = computed(() =>
   externen.value.filter((party) =>
@@ -20,9 +21,15 @@ const expenseAccounts = computed(() =>
   ),
 );
 const newLine = () => ({ description: "", accountId: "", amount: "", vatRate: "21" });
+function selectAccount(line) {
+  applyLedgerVatDefault(line, expenseAccounts.value.find((account) => String(account.id) === String(line.accountId)));
+}
 const form = ref({});
 const error = ref("");
 const saving = ref(false);
+const loading = ref(false);
+const loadFailed = ref(false);
+let loadVersion = 0;
 const totals = computed(() => {
   const amounts = (form.value.lines ?? []).map((line) => {
     const net = Math.round(Number(line.amount || 0) * 100);
@@ -33,7 +40,8 @@ const totals = computed(() => {
   return { net: net / 100, vat: vat / 100, gross: (net + vat) / 100 };
 });
 
-watch(() => props.open, (open) => {
+watch(() => props.open, async (open) => {
+  const version = ++loadVersion;
   if (!open) return;
   const today = new Date();
   const localDate = (date) =>
@@ -48,6 +56,32 @@ watch(() => props.open, (open) => {
     lines: [newLine()],
   };
   error.value = "";
+  loadFailed.value = false;
+  loading.value = Boolean(props.invoice);
+  if (props.invoice) {
+    try {
+      const invoice = await getPurchaseInvoice(props.invoice.id);
+      if (version !== loadVersion) return;
+      form.value = {
+        number: invoice.factuurnummer,
+        supplierId: invoice.leverancier_id,
+        date: invoice.factuurdatum.slice(0, 10),
+        dueDate: invoice.vervaldatum.slice(0, 10),
+        lines: invoice.regels.map((line) => ({
+          description: line.omschrijving,
+          accountId: String(line.grootboekrekening_id),
+          amount: String(line.netto_bedrag),
+          vatRate: String(line.btw_percentage),
+        })),
+      };
+    } catch (reason) {
+      if (version !== loadVersion) return;
+      error.value = `Inkoopfactuur kon niet worden geladen: ${reason.message}`;
+      loadFailed.value = true;
+    } finally {
+      if (version === loadVersion) loading.value = false;
+    }
+  }
 });
 
 async function save() {
@@ -66,7 +100,7 @@ async function save() {
         netto_bedrag: line.amount,
         btw_percentage: Number(line.vatRate),
       })),
-    });
+    }, props.invoice?.id ?? null);
     emit("close");
   } catch (reason) {
     error.value = reason.message;
@@ -80,19 +114,21 @@ async function save() {
   <div v-if="open" class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4" @click.self="!saving && emit('close')">
     <section class="modal-card bg-(--color-backdrop) max-h-[calc(100dvh-2rem)] w-full max-w-4xl overflow-y-auto rounded-2xl p-6 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="purchase-title">
       <div class="mb-5 flex items-center justify-between">
-        <h2 id="purchase-title" class="text-lg font-semibold">Inkoopfactuur invoeren</h2>
+        <h2 id="purchase-title" class="text-lg font-semibold">{{ invoice ? "Inkoopfactuur aanpassen" : "Inkoopfactuur invoeren" }}</h2>
         <button type="button" aria-label="Sluiten" :disabled="saving" @click="emit('close')"><X :size="17" /></button>
       </div>
-      <form class="space-y-4" @submit.prevent="save">
+      <p v-if="loading" class="text-sm">Inkoopfactuur laden...</p>
+      <p v-else-if="loadFailed" class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs text-[#a46e48]">{{ error }}</p>
+      <form v-else class="space-y-4" @submit.prevent="save">
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label class="form-label">Leverancier
-            <select v-model="form.supplierId" class="form-input" required>
+            <select v-model="form.supplierId" class="form-input" :disabled="!!invoice" required>
               <option value="">Selecteer leverancier</option>
               <option v-for="party in suppliers" :key="party.id" :value="party.id">{{ party.naam }}</option>
             </select>
           </label>
           <label class="form-label">Factuurnummer leverancier
-            <input v-model.trim="form.number" class="form-input" maxlength="100" required />
+            <input v-model.trim="form.number" class="form-input" maxlength="100" :readonly="!!invoice" required />
           </label>
           <label class="form-label">Factuurdatum
             <input v-model="form.date" class="form-input" type="date" required />
@@ -108,7 +144,7 @@ async function save() {
               <input v-model.trim="line.description" class="form-input" maxlength="255" required />
             </label>
             <label class="form-label sm:col-span-4">Kostenrekening
-              <select v-model="line.accountId" class="form-input" required>
+              <select v-model="line.accountId" class="form-input" required @change="selectAccount(line)">
                 <option value="">Selecteer rekening</option>
                 <option v-for="account in expenseAccounts" :key="account.id" :value="account.id">{{ account.code }} — {{ account.name }}</option>
               </select>
@@ -129,7 +165,7 @@ async function save() {
         <p v-if="error" class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs text-[#a46e48]">{{ error }}</p>
         <div class="flex justify-end gap-2 border-t pt-4">
           <button type="button" class="h-9 rounded-lg border px-3 text-xs" :disabled="saving" @click="emit('close')">Annuleren</button>
-          <button type="submit" class="primary-button h-9 rounded-lg px-4 text-xs" :disabled="saving">{{ saving ? "Opslaan..." : "Opslaan en boeken" }}</button>
+          <button type="submit" class="primary-button h-9 rounded-lg px-4 text-xs" :disabled="saving">{{ saving ? "Opslaan..." : invoice ? "Bijwerken" : "Opslaan en boeken" }}</button>
         </div>
       </form>
     </section>
