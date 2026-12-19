@@ -40,7 +40,7 @@ const {
       {{ activePage }} komt eraan
     </h2>
     <p
-      class="mx-auto mt-2 max-w-[370px] text-xs leading-relaxed text-slate-500">
+      class="mx-auto mt-2 max-w-92.5 text-xs leading-relaxed text-slate-500">
       Dit onderdeel is nog niet ingericht in de eerste MVP. Je kunt wel
       alvast facturen maken en de demo-bankkoppeling bekijken.
     </p>

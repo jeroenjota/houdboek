@@ -101,7 +101,7 @@ export const accountCodes = [
   "AANL", "ABIKE", "ABON", "ADMI", "AFAP", "AFDI", "AFIN", "AFV70",
   "ALGE", "AMEX", "AOC", "AUBE", "AUDI", "AUON", "AUPA", "AUTO",
   "AUVZ", "AUWA", "AUWB", "BANK", "BIJTV70", "BORG", "BTWAUTO", "BTWK",
-  "BTWV", "BTWX", "BURNS", "CANC", "CRED", "CURS", "DEBA", "DEPS",
+  "BTWV", "BTWX", "BURNS", "CANC", "CRED", "CURS", "DEBI", "DEPS",
   "DIVV", "DOCU", "DRUK", "EHOME", "EVT", "FOOI", "FOR", "GYG",
   "H2G", "HEB", "HPT", "HTG", "IC/TUI", "INTE", "K2", "KANT",
   "KAS", "KOBA", "KORT", "KOTO", "LENI", "LIDM", "MACO", "MADI",
@@ -159,6 +159,18 @@ export const dutchLedgerAccounts = (() => {
   if (accountNames.length !== accountCodes.length) {
     throw new Error(`Ledger account/codes mismatch: ${accountNames.length} names, ${accountCodes.length} codes.`);
   }
+  const accountNumberStarts = {
+    fixedAssets: 100,
+    Activa: 1000,
+    Passiva: 2000,
+    Kosten: 4000,
+    Opbrengsten: 8000,
+  };
+  const accountNumberOffsets = Object.fromEntries(
+    Object.keys(accountNumberStarts).map((group) => [group, 0]),
+  );
+  const fixedAssetCodes = new Set(["MACO", "MADI", "MAIN", "V70"]);
+
   return accountNames.map((name, index) => {
     const code = accountCodes[index];
     const [category, normalSide, externalRequired] = classifyAccount(name);
@@ -170,6 +182,18 @@ export const dutchLedgerAccounts = (() => {
         : normalSide === "debit"
           ? "Kosten"
           : "Opbrengsten";
-    return [code, name, category, normalSide, group, externalRequired];
+    const accountNumberGroup = fixedAssetCodes.has(code) ? "fixedAssets" : group;
+    const accountNumber =
+      accountNumberStarts[accountNumberGroup] +
+      accountNumberOffsets[accountNumberGroup]++;
+    return [
+      code,
+      name,
+      category,
+      normalSide,
+      group,
+      externalRequired,
+      String(accountNumber).padStart(4, "0"),
+    ];
   });
 })();

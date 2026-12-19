@@ -7,6 +7,7 @@ import BankView from "../views/BankView.vue";
 import ExternalsView from "../views/ExternalsView.vue";
 import CompanyDetailsView from "../views/CompanyDetailsView.vue";
 import PlaceholderView from "../views/PlaceholderView.vue";
+import ProductsView from "../views/ProductsView.vue";
 
 const routes = [
   { path: "/", redirect: "/overzicht" },
@@ -21,6 +22,12 @@ const routes = [
     name: "invoices",
     component: InvoicesView,
     meta: { label: "Facturen" },
+  },
+  {
+    path: "/producten-diensten",
+    name: "products",
+    component: ProductsView,
+    meta: { label: "Producten & diensten" },
   },
   {
     path: "/bank",
@@ -56,7 +63,7 @@ const routes = [
     path: "/instellingen",
     name: "settings",
     component: CompanyDetailsView,
-    meta: { label: "Bedrijfsgegevens" },
+    meta: { label: "Instellingen" },
   },
   {
     path: "/hulp-support",

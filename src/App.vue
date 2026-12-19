@@ -7,7 +7,6 @@ import {
   Bell,
   BookOpen,
   Check,
-  ChevronDown,
   ChevronRight,
   CircleHelp,
   Download,
@@ -15,16 +14,22 @@ import {
   FileText,
   Landmark,
   LayoutDashboard,
-  Mail,
   Menu,
   MoreHorizontal,
-  Plus,
+  Package,
   Settings,
   Sparkles,
   UsersRound,
   Wallet,
   X,
 } from "@lucide/vue";
+import CreateExternalModal from "./components/CreateExternalModal.vue";
+import CreateInvoiceModal from "./components/CreateInvoiceModal.vue";
+import CreateJournalModal from "./components/CreateJournalModal.vue";
+import CreateLedgerAccountModal from "./components/CreateLedgerAccountModal.vue";
+import InvoiceEmailModal from "./components/InvoiceEmailModal.vue";
+import ProductDienstModal from "./components/ProductDienstModal.vue";
+import { calculateSplitJournalVat } from "./journalVat.js";
 
 const route = useRoute();
 const router = useRouter();
@@ -33,6 +38,7 @@ const navigate = (label) => {
   const paths = {
     Overzicht: "/overzicht",
     Facturen: "/facturen",
+    "Producten & diensten": "/producten-diensten",
     Bank: "/bank",
     Transacties: "/transacties",
     Grootboek: "/grootboekrekeningen",
@@ -64,15 +70,22 @@ const companyDetailsLoading = ref(true);
 const companyDetailsLoadError = ref("");
 const query = ref("");
 const showInvoiceModal = ref(false);
+const showProductModal = ref(false);
+const productModalItem = ref(null);
+const products = ref([]);
+const productsLoadError = ref("");
+let productSavedCallback = null;
 const editingInvoiceNumber = ref("");
 const showJournalModal = ref(false);
-const showExternalModal = ref(false);
+const showCreateExternalModal = ref(false);
+const externalCreateInitialValues = ref({});
+const showCreateLedgerAccountModal = ref(false);
+const ledgerAccountCreateInitialValues = ref({});
 const journalQuery = ref("");
 const journalFormError = ref("");
+const journalSaving = ref(false);
 const journalMode = ref("single");
 const editingBookNumber = ref("");
-const externalForm = ref({ name: "", type: "customer", contact: "", email: "" });
-const externalFormError = ref("");
 const journalForm = ref({
   date: new Date().toISOString().slice(0, 10),
   bookNumber: "",
@@ -86,14 +99,19 @@ const journalForm = ref({
   debitExternalId: "",
   creditExternalId: "",
   lines: [
-    { account: "", debit: "", credit: "" },
-    { account: "", debit: "", credit: "" },
+    { account: "", debit: "", credit: "", vatRate: "0", amountIncludesVat: true },
+    { account: "", debit: "", credit: "", vatRate: "0", amountIncludesVat: true },
   ],
 });
 const emailInvoice = ref(null);
 const emailRecipient = ref("");
 const connected = ref(false);
 const syncing = ref(false);
+const bankImportEntries = ref([]);
+const bankImportLoadError = ref("");
+const bankImportLoading = ref(false);
+const activeBankImportId = ref(null);
+const activeBankLedgerAccountCode = ref("");
 const toast = ref("");
 const toastTimer = ref();
 const invoiceFormError = ref("");
@@ -102,16 +120,17 @@ const invoiceForm = ref({
   customerId: "",
   email: "",
   date: new Date().toISOString().slice(0, 10),
-  lines: [{ description: "", account: "", amount: "", vatRate: "21" }],
+  lines: [{ description: "", account: "", quantity: "1", unit: "", amount: "", vatRate: "21", productId: "" }],
 });
 const customers = computed(() =>
   externen.value.filter(
-    (party) => party.type === "customer" || party.type === "both",
+    (party) =>
+      party.relatietype === "klant" || party.relatietype === "beide",
   ),
 );
 const invoiceLinesWithTax = computed(() =>
   invoiceForm.value.lines.map((line) => {
-    const net = Math.round(Number(line.amount || 0) * 100) / 100;
+    const net = Math.round(Number(line.quantity || 0) * Number(line.amount || 0) * 100) / 100;
     const vat =
       Math.round(((net * Number(line.vatRate || 0)) / 100) * 100) / 100;
     return { ...line, net, vat, gross: Math.round((net + vat) * 100) / 100 };
@@ -146,18 +165,52 @@ const companyInitials = computed(() => {
 });
 
 const invoices = ref([]);
+const purchaseInvoices = ref([]);
+const purchaseInvoicesLoadError = ref("");
 const transactions = ref([]);
 
 const ledgerAccounts = reactive([]);
-const salesAccounts = computed(() =>
-  ledgerAccounts.filter((account) => account.vatDirection === "output"),
+const rubrieken = ref([]);
+const accountRoleSettings = ref({
+  inputVatAccountId: "",
+  outputVatAccountId: "",
+  bankAccountId: "",
+  fiscalYear: new Date().getFullYear(),
+  invoiceStartNumber: 1,
+  salesAccountIds: [],
+  configured: false,
+});
+const accountRoleSettingsLoading = ref(true);
+const accountRoleSettingsLoadError = ref("");
+const salesAccounts = computed(() => {
+  const selectedIds = new Set(accountRoleSettings.value.salesAccountIds);
+  return ledgerAccounts.filter((account) => selectedIds.has(String(account.id)));
+});
+const customerLedgerAccount = computed(() =>
+  ledgerAccounts.find((account) => account.externalType === "klant"),
+);
+const supplierLedgerAccount = computed(() =>
+  ledgerAccounts.find((account) => account.externalType === "leverancier"),
+);
+const inputVatAccount = computed(() =>
+  ledgerAccounts.find(
+    (account) => String(account.id) === accountRoleSettings.value.inputVatAccountId,
+  ),
+);
+const outputVatAccount = computed(() =>
+  ledgerAccounts.find(
+    (account) => String(account.id) === accountRoleSettings.value.outputVatAccountId,
+  ),
 );
 const externen = ref([]);
 const ledgerEntries = ref([]);
+let externalCreatedCallback = null;
+let ledgerAccountCreatedCallback = null;
 
 const navItems = [
   { label: "Overzicht", icon: LayoutDashboard },
   { label: "Facturen", icon: FileText },
+  { label: "Producten & diensten", icon: Package },
   { label: "Bank", icon: Landmark },
   { label: "Transacties", icon: FilePlus2 },
   { label: "Grootboek", icon: BookOpen },
@@ -177,16 +230,73 @@ const shortDate = (value) =>
 const statusClass = (status) => status.toLowerCase().replaceAll(" ", "-");
 const accountForCode = (code) =>
   ledgerAccounts.find((account) => account.code === code);
+function createInvoicePosting(invoice) {
+  const lines = invoice.lines ?? [];
+  const vatAmount = lines.reduce(
+    (sum, line) => sum + Number(line.vatAmount || 0),
+    0,
+  );
+  if (
+    !lines.length ||
+    !invoice.customerId ||
+    !customerLedgerAccount.value ||
+    (vatAmount > 0 && !outputVatAccount.value)
+  ) {
+    return null;
+  }
+
+  const vatRates = [...new Set(lines.map((line) => Number(line.vatRate || 0)))];
+  const postingLines = [
+    {
+      account: customerLedgerAccount.value.code,
+      debit: Number(invoice.amount || 0),
+      credit: 0,
+      externalId: invoice.customerId,
+      description: `Verkoopfactuur ${invoice.number}`,
+    },
+    ...lines.map((line) => ({
+      account: line.account,
+      debit: 0,
+      credit: Number(line.netAmount || 0),
+      vatAmount: Number(line.vatAmount || 0),
+      externalId: "",
+      description: line.description,
+    })),
+  ];
+
+  if (vatAmount > 0) {
+    postingLines.push({
+      account: outputVatAccount.value.code,
+      debit: 0,
+      credit: vatAmount,
+      externalId: "",
+      description: `Btw verkoopfactuur ${invoice.number}`,
+    });
+  }
+
+  return {
+    number: `VF-${invoice.number}`,
+    date: invoice.dateIso,
+    description: `Verkoopfactuur ${invoice.number} — ${invoice.customer}`,
+    reference: invoice.number,
+    vatRate: vatRates.length === 1 ? vatRates[0] : "Gemengd",
+    amountIncludesVat: false,
+    entryMode: "invoice",
+    invoiceNumber: invoice.number,
+    lines: postingLines,
+  };
+}
 const externalsForAccount = (code) => {
   const type = accountForCode(code)?.externalType;
   return type
     ? externen.value.filter(
-        (party) => party.type === type || party.type === "both",
+        (party) =>
+          party.relatietype === type || party.relatietype === "beide",
       )
     : [];
 };
 const partyName = (id) =>
-  externen.value.find((party) => party.id === id)?.name ?? "";
+  externen.value.find((party) => party.id === id)?.naam ?? "";
 const filteredInvoices = computed(() => {
   const search = query.value.trim().toLowerCase();
   return invoices.value.filter((invoice) =>
@@ -218,10 +328,18 @@ const journalTotals = computed(() =>
     { debit: 0, credit: 0 },
   ),
 );
+const splitJournalDraft = computed(() =>
+  calculateSplitJournalVat({
+    lines: journalForm.value.lines,
+    accountForCode,
+    inputVatAccount: inputVatAccount.value,
+    outputVatAccount: outputVatAccount.value,
+  }),
+);
 const draftDebits = computed(() =>
   journalMode.value === "single"
     ? draftGrossAmount.value
-    : journalForm.value.lines.reduce(
+    : (editingBookNumber.value ? journalForm.value.lines : splitJournalDraft.value.lines).reduce(
         (sum, line) => sum + Number(line.debit || 0),
         0,
       ),
@@ -229,7 +347,7 @@ const draftDebits = computed(() =>
 const draftCredits = computed(() =>
   journalMode.value === "single"
     ? draftGrossAmount.value
-    : journalForm.value.lines.reduce(
+    : (editingBookNumber.value ? journalForm.value.lines : splitJournalDraft.value.lines).reduce(
         (sum, line) => sum + Number(line.credit || 0),
         0,
       ),
@@ -256,8 +374,8 @@ const accountTotals = computed(() =>
       (sum, entry) => {
         for (const line of entry.lines) {
           if (line.account === account.code) {
-            sum.debit += line.debit;
-            sum.credit += line.credit;
+            sum.debit += Number(line.debit) || 0;
+            sum.credit += Number(line.credit) || 0;
           }
         }
         return sum;
@@ -278,27 +396,33 @@ const accountTotals = computed(() =>
 const customerCount = computed(
   () =>
     externen.value.filter(
-      (party) => party.type === "customer" || party.type === "both",
+      (party) =>
+        party.relatietype === "klant" || party.relatietype === "beide",
     ).length,
 );
 const supplierCount = computed(
   () =>
     externen.value.filter(
-      (party) => party.type === "supplier" || party.type === "both",
+      (party) =>
+        party.relatietype === "leverancier" || party.relatietype === "beide",
     ).length,
 );
 const externalBalances = computed(() =>
   externen.value.flatMap((party) => {
-    const accountCodes =
-      party.type === "both"
-        ? ["1300", "1400"]
-        : [party.type === "customer" ? "1300" : "1400"];
-    return accountCodes.map((accountCode) => {
-      const isCustomerAccount = accountCode === "1300";
+    const accountTypes =
+      party.relatietype === "beide"
+        ? ["klant", "leverancier"]
+        : [party.relatietype === "klant" ? "klant" : "leverancier"];
+    return accountTypes.flatMap((externalType) => {
+      const account =
+        externalType === "klant"
+          ? customerLedgerAccount.value
+          : supplierLedgerAccount.value;
+      if (!account) return [];
       const totals = ledgerEntries.value.reduce(
         (sum, entry) => {
           for (const line of entry.lines) {
-            if (line.account === accountCode && line.externalId === party.id) {
+            if (line.account === account.code && line.externalId === party.id) {
               sum.debit += line.debit;
               sum.credit += line.credit;
               sum.entries += 1;
@@ -310,9 +434,11 @@ const externalBalances = computed(() =>
       );
       return {
         ...party,
-        key: `${party.id}-${accountCode}`,
-        accountCode,
-        balance: isCustomerAccount
+        key: `${party.id}-${account.code}`,
+        accountCode: account.code,
+        accountName: account.name,
+        externalType,
+        balance: externalType === "klant"
           ? totals.debit - totals.credit
           : totals.credit - totals.debit,
         hasEntries: totals.entries > 0,
@@ -322,20 +448,92 @@ const externalBalances = computed(() =>
 );
 const debtorOpenTotal = computed(() =>
   externalBalances.value
-    .filter((party) => party.accountCode === "1300")
+    .filter((party) => party.externalType === "klant")
     .reduce((sum, party) => sum + Math.max(party.balance, 0), 0),
 );
 const creditorOpenTotal = computed(() =>
   externalBalances.value
-    .filter((party) => party.accountCode === "1400")
+    .filter((party) => party.externalType === "leverancier")
     .reduce((sum, party) => sum + Math.max(party.balance, 0), 0),
 );
+function vatAmountsByLine(entry) {
+  const amounts = new Map();
+  if (purchaseInvoices.value.some(
+    (invoice) => Number(invoice.journaalpost_id) === Number(entry.id),
+  )) {
+    for (const [index, line] of entry.lines.entries()) {
+      if (Number(line.debit) > 0 && Number(line.vatRate) > 0) {
+        amounts.set(index, -Math.round(Number(line.debit) * Number(line.vatRate)) / 100);
+      }
+    }
+    return amounts;
+  }
+  for (const [index, line] of entry.lines.entries()) {
+    if (line.vatAmount !== undefined && line.vatAmount !== null) {
+      amounts.set(index, Number(line.vatAmount));
+    }
+  }
+  if (amounts.size) return amounts;
+
+  const isVatAccountLine = (line) => {
+    const account = accountForCode(line.account);
+    const name = account?.name.toUpperCase() ?? "";
+    return (
+      line.account === inputVatAccount.value?.code ||
+      line.account === outputVatAccount.value?.code ||
+      account?.vatAccountType !== undefined ||
+      (account?.category === "BALANS" &&
+        /BTW|OMZETBELASTING|VOORBELASTING/.test(name))
+    );
+  };
+  const vatLines = entry.lines.filter(isVatAccountLine);
+  const inputVatAmount = vatLines.reduce(
+    (sum, line) => sum + Number(line.debit || 0) - Number(line.credit || 0),
+    0,
+  );
+  const outputVatAmount = vatLines.reduce(
+    (sum, line) => sum + Number(line.credit || 0) - Number(line.debit || 0),
+    0,
+  );
+
+  if (inputVatAmount > 0) {
+    const index = entry.lines.findIndex((line) => {
+      const account = accountForCode(line.account);
+      return (
+        !isVatAccountLine(line) &&
+        Number(line.debit) > 0 &&
+        account?.category === "W&V" &&
+        account.normalSide === "debit"
+      );
+    });
+    if (index >= 0) amounts.set(index, -inputVatAmount);
+  }
+  if (outputVatAmount > 0) {
+    const index = entry.lines.findIndex((line) => {
+      const account = accountForCode(line.account);
+      return (
+        !isVatAccountLine(line) &&
+        Number(line.credit) > 0 &&
+        account?.category === "W&V" &&
+        account.normalSide === "credit"
+      );
+    });
+    if (index >= 0) amounts.set(index, outputVatAmount);
+  }
+  return amounts;
+}
+
 const filteredLedgerRows = computed(() => {
   const search = journalQuery.value.trim().toLowerCase();
+  const vatAccountCodes = new Set(
+    [inputVatAccount.value?.code, outputVatAccount.value?.code].filter(Boolean),
+  );
   return ledgerEntries.value
     .filter((entry) => {
       const searchText = [
         entry.number,
+        entry.code,
+        entry.sequence,
         entry.date,
         entry.description,
         entry.reference,
@@ -350,30 +548,154 @@ const filteredLedgerRows = computed(() => {
         .toLowerCase();
       return searchText.includes(search);
     })
-    .flatMap((entry) =>
-      entry.lines.map((line, index) => ({
-        ...line,
-        key: `${entry.number}-${index}`,
-        lineIndex: index,
-        number: entry.number,
-        date: entry.date,
-        description: line.description || entry.description,
-        reference: entry.reference,
-        vatRate: entry.vatRate ?? 0,
-        entryMode: entry.entryMode ?? "",
-        invoiceNumber: entry.invoiceNumber ?? "",
-        accountName:
-          ledgerAccounts.find((account) => account.code === line.account)
-            ?.name ?? "Onbekende rekening",
-        externalName: partyName(line.externalId),
-      })),
-    );
+    .flatMap((entry) => {
+      const vatAmounts = vatAmountsByLine(entry);
+      return entry.lines
+        .map((line, index) => ({ line, index }))
+        .filter(({ line }) => !vatAccountCodes.has(line.account))
+        .map(({ line, index }, visibleIndex) => ({
+          ...line,
+          key: `${entry.number}-${index}`,
+          lineIndex: visibleIndex,
+          number: entry.number,
+          code: entry.code ?? "",
+          sequence: entry.sequence ?? null,
+          date: entry.date,
+          description: line.description || entry.description,
+          reference: entry.reference,
+          vatRate: purchaseInvoices.value.some(
+            (invoice) => Number(invoice.journaalpost_id) === Number(entry.id),
+          ) || entry.lines.some((item) => item.vatAmount != null)
+            ? line.vatRate ?? 0
+            : entry.vatRate ?? 0,
+          vatAmount: vatAmounts.get(index) ?? null,
+          entryMode: purchaseInvoices.value.some(
+            (invoice) => Number(invoice.journaalpost_id) === Number(entry.id),
+          ) ? "purchaseInvoice" : entry.entryMode ?? "",
+          invoiceNumber: entry.invoiceNumber ?? "",
+          accountName:
+            ledgerAccounts.find((account) => account.code === line.account)
+              ?.name ?? "Onbekende rekening",
+          rekNr:
+            ledgerAccounts.find((account) => account.code === line.account)
+              ?.reknr ?? "Onbekend reknr",
+          externalName: partyName(line.externalId),
+        }));
+    });
 });
 
 function notify(message) {
   toast.value = message;
   window.clearTimeout(toastTimer.value);
   toastTimer.value = window.setTimeout(() => (toast.value = ""), 3200);
+}
+
+function openCreateExternalModal(onCreated, initialValues = {}) {
+  externalCreatedCallback = onCreated ?? null;
+  externalCreateInitialValues.value = { ...initialValues };
+  showCreateExternalModal.value = true;
+}
+
+function closeCreateExternalModal() {
+  showCreateExternalModal.value = false;
+  externalCreatedCallback = null;
+}
+
+function handleExternalCreated(external) {
+  const callback = externalCreatedCallback;
+  closeCreateExternalModal();
+  callback?.(external);
+}
+
+function openCreateLedgerAccountModal(onCreated, initialValues = {}) {
+  ledgerAccountCreatedCallback = onCreated ?? null;
+  ledgerAccountCreateInitialValues.value = { ...initialValues };
+  showCreateLedgerAccountModal.value = true;
+}
+
+function closeCreateLedgerAccountModal() {
+  showCreateLedgerAccountModal.value = false;
+  ledgerAccountCreatedCallback = null;
+}
+
+function handleLedgerAccountCreated(account) {
+  const callback = ledgerAccountCreatedCallback;
+  closeCreateLedgerAccountModal();
+  callback?.(account);
+}
+
+function selectCreatedInvoiceCustomer(external) {
+  invoiceForm.value.customerId = external.id;
+  updateInvoiceEmail();
+}
+
+function openInvoiceExternalModal() {
+  openCreateExternalModal(selectCreatedInvoiceCustomer, {
+    relatietype: "klant",
+  });
+}
+
+function openInvoiceAccountModal(line) {
+  openCreateLedgerAccountModal(
+    (account) => {
+      line.account = account.code;
+    },
+    { category: "W&V", normalSide: "credit", name: "Omzet" },
+  );
+}
+
+function openProductModal(item = null, onSaved = null) {
+  productModalItem.value = item;
+  productSavedCallback = onSaved;
+  showProductModal.value = true;
+}
+
+function closeProductModal() {
+  showProductModal.value = false;
+  productSavedCallback = null;
+}
+
+function handleProductSaved(product) {
+  const callback = productSavedCallback;
+  closeProductModal();
+  callback?.(product);
+}
+
+function applyProduct(line, product) {
+  line.productId = product.id;
+  line.description = product.omschrijving;
+  line.unit = product.eenheid;
+  line.amount = String(product.prijs);
+  line.vatRate = String(product.btw_percentage);
+}
+
+function selectInvoiceProduct(line) {
+  const product = products.value.find((item) => String(item.id) === String(line.productId));
+  if (product) applyProduct(line, product);
+}
+
+function openInvoiceProductModal(line) {
+  openProductModal(null, (product) => applyProduct(line, product));
+}
+
+async function saveProduct(product) {
+  const saved = await apiRequest(
+    product.id ? `/producten-diensten/${product.id}` : "/producten-diensten",
+    { method: product.id ? "PUT" : "POST", body: JSON.stringify(product) },
+  );
+  const index = products.value.findIndex((item) => item.id === saved.id);
+  if (index >= 0) products.value.splice(index, 1, saved);
+  else products.value.push(saved);
+  productsLoadError.value = "";
+  products.value.sort((a, b) => a.code.localeCompare(b.code, "nl-NL", { numeric: true }));
+  notify("Product of dienst opgeslagen.");
+  return saved;
+}
+
+async function removeProduct(product) {
+  await apiRequest(`/producten-diensten/${product.id}`, { method: "DELETE" });
+  products.value = products.value.filter((item) => item.id !== product.id);
+  notify("Product of dienst verwijderd.");
 }
 
 function openEmail(invoice) {
@@ -385,7 +707,7 @@ function updateInvoiceEmail() {
   const customer = customers.value.find(
     (party) => party.id === invoiceForm.value.customerId,
   );
-  invoiceForm.value.email = customer?.email ?? "";
+  invoiceForm.value.email = customer?.emailadres ?? "";
 }
 
 function sendInvoice() {
@@ -405,6 +727,9 @@ function addInvoiceLine() {
   invoiceForm.value.lines.push({
     description: "",
     account: salesAccounts.value[0]?.code ?? "",
+    productId: "",
+    quantity: "1",
+    unit: "",
     amount: "",
     vatRate: "21",
   });
@@ -433,7 +758,10 @@ function editInvoice(invoiceNumber) {
     lines: invoice.lines.map((line) => ({
       description: line.description,
       account: line.account,
-      amount: String(line.netAmount),
+      productId: line.productId ?? "",
+      quantity: String(line.quantity ?? 1),
+      unit: line.unit ?? "",
+      amount: String(line.unitPrice ?? line.netAmount),
       vatRate: String(line.vatRate),
     })),
   };
@@ -442,9 +770,12 @@ function editInvoice(invoiceNumber) {
 
 function resetInvoiceForm() {
   editingInvoiceNumber.value = "";
-  invoiceFormError.value = "";
+  const nextNumber = nextInvoiceNumber();
+  invoiceFormError.value = nextNumber
+    ? ""
+    : "Het volgende factuurnummer kon niet worden bepaald. Controleer de boekingsinstellingen.";
   invoiceForm.value = {
-    number: nextInvoiceNumber(),
+    number: nextNumber,
     customerId: "",
     email: "",
     date: new Date().toISOString().slice(0, 10),
@@ -452,6 +783,9 @@ function resetInvoiceForm() {
       {
         description: "",
         account: salesAccounts.value[0]?.code ?? "",
+        productId: "",
+        quantity: "1",
+        unit: "",
         amount: "",
         vatRate: "21",
       },
@@ -460,17 +794,28 @@ function resetInvoiceForm() {
 }
 
 function nextInvoiceNumber() {
-  const year = String(new Date().getFullYear());
-  const latest = Math.max(
-    0,
-    ...invoices.value
-      .filter((invoice) => invoice.number.startsWith(`${year}-`))
-      .map((invoice) => Number(invoice.number.split("-")[1])),
-  );
-  return `${year}-${String(latest + 1).padStart(3, "0")}`;
+  if (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value) {
+    return "";
+  }
+  const year = String(accountRoleSettings.value.fiscalYear);
+  const start = BigInt(accountRoleSettings.value.invoiceStartNumber);
+  const pattern = new RegExp(`^${year}-(\\d+)$`);
+  const latest = invoices.value.reduce((highest, invoice) => {
+    const match = invoice.number.match(pattern);
+    if (!match) return highest;
+    const number = BigInt(match[1]);
+    return number > highest ? number : highest;
+  }, 0n);
+  const next = latest >= start ? latest + 1n : start;
+  const suffix = String(next).padStart(3, "0");
+  return suffix.length <= 25 ? `${year}-${suffix}` : "";
 }
 
 async function addInvoice() {
+  if (!editingInvoiceNumber.value && (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value)) {
+    invoiceFormError.value = "De boekingsinstellingen zijn niet geladen. Controleer de instellingen en probeer opnieuw.";
+    return;
+  }
   const customer = customers.value.find(
     (party) => party.id === invoiceForm.value.customerId,
   );
@@ -491,7 +836,9 @@ async function addInvoice() {
   if (
     !invoiceForm.value.lines.length ||
     invoiceLinesWithTax.value.some(
-      (line) => !line.description.trim() || !line.account || line.net <= 0,
+      (line) => !line.description.trim() || !line.account ||
+        !Number.isFinite(Number(line.quantity)) || Number(line.quantity) <= 0 ||
+        !Number.isFinite(Number(line.amount)) || Number(line.amount) < 0 || line.net <= 0,
     )
   ) {
     invoiceFormError.value =
@@ -507,6 +854,16 @@ async function addInvoice() {
     )
   ) {
     invoiceFormError.value = "Vul een uniek factuurnummer in.";
+    return;
+  }
+  if (!customerLedgerAccount.value) {
+    invoiceFormError.value =
+      "Er is geen debiteurenrekening ingesteld in het grootboek.";
+    return;
+  }
+  if (invoiceVatTotal.value > 0 && !outputVatAccount.value) {
+    invoiceFormError.value =
+      "Er is geen rekening voor af te dragen btw ingesteld in het grootboek.";
     return;
   }
   const postingNumber = `VF-${number}`;
@@ -529,6 +886,10 @@ async function addInvoice() {
   const items = invoiceLinesWithTax.value.map((line) => ({
     description: line.description.trim(),
     account: line.account,
+    productId: line.productId || null,
+    quantity: Number(line.quantity),
+    unit: line.unit.trim(),
+    unitPrice: Number(line.amount),
     netAmount: line.net,
     vatRate: Number(line.vatRate),
     vatAmount: line.vat,
@@ -543,7 +904,7 @@ async function addInvoice() {
     invoiceVatTotal.value > 0
       ? [
           {
-            account: "1700",
+            account: outputVatAccount.value.code,
             debit: 0,
             credit: invoiceVatTotal.value,
             externalId: "",
@@ -553,7 +914,7 @@ async function addInvoice() {
       : [];
   const postingLines = [
     {
-      account: "1300",
+      account: customerLedgerAccount.value.code,
       debit: invoiceGrossTotal.value,
       credit: 0,
       externalId: customer.id,
@@ -563,6 +924,7 @@ async function addInvoice() {
       account: line.account,
       debit: 0,
       credit: line.netAmount,
+      vatAmount: line.vatAmount,
       externalId: "",
       description: line.description,
     })),
@@ -571,13 +933,36 @@ async function addInvoice() {
   const dueDate = new Date(`${invoiceForm.value.date}T00:00:00`);
   dueDate.setDate(dueDate.getDate() + 14);
   const dueDateIso = `${dueDate.getFullYear()}-${String(dueDate.getMonth() + 1).padStart(2, "0")}-${String(dueDate.getDate()).padStart(2, "0")}`;
+  const invoicePayload = {
+    factuurnummer: number,
+    klant_id: Number(customer.id),
+    ontvanger_email: invoiceForm.value.email.trim(),
+    factuurdatum: invoiceForm.value.date,
+    vervaldatum: dueDateIso,
+    status: editingInvoice?.statusCode ?? "draft",
+    subtotaal: invoiceNetTotal.value,
+    btw_totaal: invoiceVatTotal.value,
+    totaal: invoiceGrossTotal.value,
+    regels: items.map((line) => ({
+      omschrijving: line.description,
+      rekeningcode: line.account,
+      netto_bedrag: line.netAmount,
+      btw_percentage: line.vatRate,
+      btw_bedrag: line.vatAmount,
+      product_dienst_id: line.productId,
+      aantal: line.quantity,
+      eenheid: line.unit,
+      stukprijs: line.unitPrice,
+    })),
+  };
 
   const invoiceRecord = {
+    id: editingInvoice?.id,
     number,
-    customer: customer.name,
+    customer: customer.naam,
     customerId: customer.id,
     email: invoiceForm.value.email.trim(),
-    initials: customer.name
+    initials: customer.naam
       .split(/\s+/)
       .map((part) => part[0])
       .join("")
@@ -591,11 +976,12 @@ async function addInvoice() {
     due: shortDate(dueDateIso),
     amount: invoiceGrossTotal.value,
     status: editingInvoice?.status ?? "Openstaand",
+    statusCode: editingInvoice?.statusCode ?? "draft",
   };
   const postingRecord = {
     number: postingNumber,
     date: invoiceForm.value.date,
-    description: `Verkoopfactuur ${number} — ${customer.name}`,
+    description: `Verkoopfactuur ${number} — ${customer.naam}`,
     reference: number,
     vatRate: vatRates.length === 1 ? vatRates[0] : "Gemengd",
     amountIncludesVat: false,
@@ -612,38 +998,38 @@ async function addInvoice() {
         "Deze factuur is niet meer beschikbaar. Sluit het venster en probeer opnieuw.";
       return;
     }
+    if (Number.isInteger(Number(editingInvoice.id))) {
+      try {
+        await apiRequest(`/facturen/${editingInvoice.id}`, {
+          method: "PATCH",
+          body: JSON.stringify(invoicePayload),
+        });
+      } catch (error) {
+        invoiceFormError.value = `Factuur kon niet worden opgeslagen: ${error.message}`;
+        return;
+      }
+    }
     invoices.value.splice(invoiceIndex, 1, invoiceRecord);
     ledgerEntries.value.splice(postingIndex, 1, postingRecord);
   } else {
-    invoices.value.unshift(invoiceRecord);
-    ledgerEntries.value.unshift(postingRecord);
     if (Number.isInteger(Number(customer.id))) {
       try {
-        await apiRequest("/facturen", {
+        const savedInvoice = await apiRequest("/facturen", {
           method: "POST",
-          body: JSON.stringify({
-            factuurnummer: number,
-            klant_id: Number(customer.id),
-            ontvanger_email: invoiceForm.value.email.trim(),
-            factuurdatum: invoiceForm.value.date,
-            vervaldatum: dueDateIso,
-            status: "draft",
-            subtotaal: invoiceNetTotal.value,
-            btw_totaal: invoiceVatTotal.value,
-            totaal: invoiceGrossTotal.value,
-            regels: items.map((line) => ({
-              omschrijving: line.description,
-              rekeningcode: line.account,
-              netto_bedrag: line.netAmount,
-              btw_percentage: line.vatRate,
-              btw_bedrag: line.vatAmount,
-            })),
-          }),
+          body: JSON.stringify(invoicePayload),
         });
+        invoiceRecord.id = savedInvoice.id;
+        invoiceRecord.statusCode = invoicePayload.status;
       } catch (error) {
-        console.warn("Factuur kon niet in de database worden opgeslagen:", error.message);
+        invoiceFormError.value = `Factuur kon niet worden opgeslagen: ${error.message}`;
+        return;
       }
+    } else {
+      invoiceFormError.value = "De klant is niet in de database opgeslagen.";
+      return;
     }
+    invoices.value.unshift(invoiceRecord);
+    ledgerEntries.value.unshift(postingRecord);
   }
   showInvoiceModal.value = false;
   const wasEditing = Boolean(editingInvoice);
@@ -655,54 +1041,101 @@ async function addInvoice() {
   );
 }
 
-async function addExternal() {
-  const name = externalForm.value.name.trim();
-  if (!name) return;
-  const alreadyExists = externen.value.some(
-    (party) =>
-      party.type === externalForm.value.type &&
-      party.name.toLowerCase() === name.toLowerCase(),
-  );
-  if (alreadyExists) {
-    externalFormError.value = "Deze klant of leverancier staat al in de lijst.";
-    return;
-  }
+async function addExternal(external) {
+  const naam = external.naam.trim();
   const localParty = {
     id: `ext-${Date.now()}-${externen.value.length + 1}`,
-    name,
-    type: externalForm.value.type,
-    contact: externalForm.value.contact.trim(),
-    email: externalForm.value.email.trim(),
+    code: external.code.trim(),
+    naam,
+    relatietype: external.relatietype,
+    contactpersoon: external.contactpersoon.trim(),
+    emailadres: external.emailadres.trim(),
+    telefoon: external.telefoon.trim(),
+    rekeningnummer: String(external.rekeningnummer ?? "").trim(),
+    adres1: external.adres1.trim(),
+    adres2: external.adres2.trim(),
+    postcode: external.postcode.trim(),
+    plaats: external.plaats.trim(),
+    land_code: external.land_code.trim().toUpperCase() || "NL",
   };
+  let persistenceError = "";
   try {
     const saved = await apiRequest("/externen", {
       method: "POST",
       body: JSON.stringify({
-        naam: name,
-        relatietype: {
-          customer: "klant",
-          supplier: "leverancier",
-          both: "beide",
-        }[externalForm.value.type],
-        contactpersoon: externalForm.value.contact.trim(),
-        emailadres: externalForm.value.email.trim(),
+        code: localParty.code,
+        naam: localParty.naam,
+        relatietype: localParty.relatietype,
+        contactpersoon: localParty.contactpersoon,
+        emailadres: localParty.emailadres,
+        telefoon: localParty.telefoon,
+        rekeningnummer: localParty.rekeningnummer,
+        adres1: localParty.adres1,
+        adres2: localParty.adres2,
+        postcode: localParty.postcode,
+        plaats: localParty.plaats,
+        land_code: localParty.land_code,
       }),
     });
-    localParty.id = saved.id;
+    Object.assign(localParty, saved);
   } catch (error) {
     console.warn("Externe kon niet worden opgeslagen:", error.message);
+    persistenceError = error.message;
   }
   externen.value.push(localParty);
-  showExternalModal.value = false;
-  externalForm.value = { name: "", type: "customer", contact: "", email: "" };
-  externalFormError.value = "";
   notify(
-    "Externe toegevoegd. Je kunt deze nu koppelen aan grootboekboekingen.",
+    persistenceError
+      ? `Externe lokaal toegevoegd, maar opslaan in de database is mislukt: ${persistenceError}`
+      : "Externe toegevoegd. Je kunt deze nu koppelen aan grootboekboekingen.",
   );
+  return localParty;
+}
+
+async function updateExternal(party) {
+  const index = externen.value.findIndex((item) => item.id === party.id);
+  if (index < 0) throw new Error("Externe niet meer beschikbaar.");
+
+  const updatedParty = {
+    ...party,
+    naam: party.naam.trim(),
+    contactpersoon: party.contactpersoon.trim(),
+    emailadres: party.emailadres.trim(),
+    telefoon: party.telefoon.trim(),
+    rekeningnummer: String(party.rekeningnummer ?? "").trim(),
+    adres1: party.adres1.trim(),
+    adres2: party.adres2.trim(),
+    postcode: party.postcode.trim(),
+    plaats: party.plaats.trim(),
+    land_code: party.land_code.trim().toUpperCase() || "NL",
+  };
+
+  if (typeof party.id === "number") {
+    const saved = await apiRequest(`/externen/${party.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        naam: updatedParty.naam,
+        relatietype: updatedParty.relatietype,
+        contactpersoon: updatedParty.contactpersoon,
+        emailadres: updatedParty.emailadres,
+        telefoon: updatedParty.telefoon,
+        rekeningnummer: updatedParty.rekeningnummer,
+        adres1: updatedParty.adres1,
+        adres2: updatedParty.adres2,
+        postcode: updatedParty.postcode,
+        plaats: updatedParty.plaats,
+        land_code: updatedParty.land_code,
+      }),
+    });
+    externen.value.splice(index, 1, saved);
+  } else {
+    externen.value.splice(index, 1, updatedParty);
+  }
+
+  notify("Externe bijgewerkt.");
 }
 
 function addJournalLine() {
-  journalForm.value.lines.push({ account: "", debit: "", credit: "" });
+  journalForm.value.lines.push({ account: "", debit: "", credit: "", vatRate: "0", amountIncludesVat: true });
 }
 
 function removeJournalLine(index) {
@@ -733,6 +1166,8 @@ function onQuickAccountChange(side) {
 }
 
 function editJournalEntry(bookNumber) {
+  activeBankImportId.value = null;
+  activeBankLedgerAccountCode.value = "";
   const entry = ledgerEntries.value.find(
     (candidate) => candidate.number === bookNumber,
   );
@@ -760,13 +1195,54 @@ function editJournalEntry(bookNumber) {
       debit: line.debit || "",
       credit: line.credit || "",
       externalId: line.externalId || "",
+      vatRate: line.vatRate ?? null,
+      description: line.description || "",
     })),
   };
   journalFormError.value = "";
   showJournalModal.value = true;
 }
 
+async function removeJournalEntry(bookNumber) {
+  const entry = ledgerEntries.value.find(
+    (candidate) => candidate.number === bookNumber,
+  );
+  if (!entry || entry.entryMode === "invoice") {
+    notify(`Handmatige boeking ${bookNumber} is niet meer beschikbaar.`);
+    return;
+  }
+  if (
+    !window.confirm(
+      `Weet je zeker dat je transactie ${entry.number} wilt verwijderen?`,
+    )
+  ) {
+    return;
+  }
+
+  if (Number.isInteger(Number(entry.id)) && Number(entry.id) > 0) {
+    try {
+      await apiRequest(`/journaalposten/${entry.id}`, { method: "DELETE" });
+    } catch (error) {
+      notify(`Transactie verwijderen mislukt: ${error.message}`);
+      return;
+    }
+  }
+
+  const index = ledgerEntries.value.findIndex(
+    (candidate) => candidate.number === bookNumber,
+  );
+  if (index < 0) {
+    notify(`Transactie ${bookNumber} is niet meer beschikbaar.`);
+    return;
+  }
+  ledgerEntries.value.splice(index, 1);
+  await loadBankImportEntries();
+  notify(`Transactie ${bookNumber} verwijderd.`);
+}
+
 function resetJournalForm() {
+  activeBankImportId.value = null;
+  activeBankLedgerAccountCode.value = "";
   journalMode.value = "single";
   editingBookNumber.value = "";
   journalForm.value = {
@@ -782,14 +1258,18 @@ function resetJournalForm() {
     debitExternalId: "",
     creditExternalId: "",
     lines: [
-      { account: "", debit: "", credit: "" },
-      { account: "", debit: "", credit: "" },
+      { account: "", debit: "", credit: "", vatRate: "0", amountIncludesVat: true },
+      { account: "", debit: "", credit: "", vatRate: "0", amountIncludesVat: true },
     ],
   };
   journalFormError.value = "";
 }
 
 async function addJournalEntry() {
+  if (journalSaving.value) return;
+  journalFormError.value = "";
+  const bankImportId = activeBankImportId.value;
+  const bankAccountCode = activeBankLedgerAccountCode.value;
   const bookNumber = journalForm.value.bookNumber.trim();
   const editingIndex = editingBookNumber.value
     ? ledgerEntries.value.findIndex(
@@ -842,6 +1322,16 @@ async function addJournalEntry() {
         "Kies voor btw een kostenrekening aan debet- of omzetrekening aan creditzijde. Gebruik 0% voor een betaling.";
       return;
     }
+    if (rate > 0 && hasInputVat && !inputVatAccount.value) {
+      journalFormError.value =
+        "Er is geen rekening voor te vorderen btw ingesteld in het grootboek.";
+      return;
+    }
+    if (rate > 0 && hasOutputVat && !outputVatAccount.value) {
+      journalFormError.value =
+        "Er is geen rekening voor af te dragen btw ingesteld in het grootboek.";
+      return;
+    }
 
     if (rate > 0) {
       let netAmount;
@@ -863,9 +1353,15 @@ async function addJournalEntry() {
               account: journalForm.value.debitAccount,
               debit: netAmount,
               credit: 0,
+              vatAmount: -vatAmount,
               externalId: journalForm.value.debitExternalId,
             },
-            { account: "1600", debit: vatAmount, credit: 0, externalId: "" },
+            {
+              account: inputVatAccount.value.code,
+              debit: vatAmount,
+              credit: 0,
+              externalId: "",
+            },
             {
               account: journalForm.value.creditAccount,
               debit: 0,
@@ -884,9 +1380,15 @@ async function addJournalEntry() {
               account: journalForm.value.creditAccount,
               debit: 0,
               credit: netAmount,
+              vatAmount,
               externalId: journalForm.value.creditExternalId,
             },
-            { account: "1700", debit: 0, credit: vatAmount, externalId: "" },
+            {
+              account: outputVatAccount.value.code,
+              debit: 0,
+              credit: vatAmount,
+              externalId: "",
+            },
           ];
     } else {
       lines = [
@@ -904,17 +1406,44 @@ async function addJournalEntry() {
         },
       ];
     }
+  } else if (!editingBookNumber.value) {
+    if (splitJournalDraft.value.error) {
+      journalFormError.value = splitJournalDraft.value.error;
+      return;
+    }
+    lines = splitJournalDraft.value.lines;
   } else {
     lines = journalForm.value.lines.map((line) => ({
       account: line.account,
       debit: Math.round(Number(line.debit || 0) * 100) / 100,
       credit: Math.round(Number(line.credit || 0) * 100) / 100,
       externalId: line.externalId || "",
+      vatRate: line.vatRate ?? null,
+      description: line.description || "",
     }));
+    const originalLines = ledgerEntries.value[editingIndex]?.lines;
+    if (
+      originalLines?.length === lines.length &&
+      lines.every((line, index) =>
+        line.account === originalLines[index].account &&
+        line.debit === Number(originalLines[index].debit) &&
+        line.credit === Number(originalLines[index].credit) &&
+        Number(line.vatRate ?? 0) === Number(originalLines[index].vatRate ?? 0)
+      )
+    ) {
+      lines.forEach((line, index) => {
+        line.vatAmount = originalLines[index].vatAmount;
+      });
+    }
   }
   const hasInvalidLine = lines.some(
     (line) =>
-      line.debit > 0 === line.credit > 0 || line.debit < 0 || line.credit < 0,
+      !line.account ||
+      !Number.isFinite(line.debit) ||
+      !Number.isFinite(line.credit) ||
+      line.debit > 0 === line.credit > 0 ||
+      line.debit < 0 ||
+      line.credit < 0,
   );
   const debit = lines.reduce((sum, line) => sum + line.debit, 0);
   const credit = lines.reduce((sum, line) => sum + line.credit, 0);
@@ -931,7 +1460,7 @@ async function addJournalEntry() {
 
   if (hasInvalidLine) {
     journalFormError.value =
-      "Vul per regel precies één positief bedrag in: debet óf credit.";
+      "Selecteer per regel een rekening en vul precies één positief bedrag in: debet óf credit.";
     return;
   }
   if (hasInvalidExternal) {
@@ -946,11 +1475,14 @@ async function addJournalEntry() {
   }
 
   const updatedEntry = {
+    id: editingIndex >= 0 ? ledgerEntries.value[editingIndex].id : undefined,
     number: bookNumber,
     date: journalForm.value.date,
     description: journalForm.value.description.trim(),
     reference: journalForm.value.reference.trim() || "—",
-    vatRate: Number(journalForm.value.vatRate),
+    vatRate: journalMode.value === "split" && !editingBookNumber.value
+      ? 0
+      : Number(journalForm.value.vatRate),
     amountIncludesVat: journalForm.value.amountIncludesVat,
     entryMode: journalMode.value,
     lines,
@@ -965,40 +1497,88 @@ async function addJournalEntry() {
       : {}),
   };
   const wasEditing = editingIndex >= 0;
-  if (wasEditing) {
-    ledgerEntries.value.splice(editingIndex, 1, updatedEntry);
-  } else {
-    ledgerEntries.value.unshift(updatedEntry);
-    try {
-      await apiRequest("/journaalposten", {
-        method: "POST",
+  if (wasEditing && (!Number.isSafeInteger(Number(updatedEntry.id)) || Number(updatedEntry.id) < 1)) {
+    journalFormError.value = "Deze boeking heeft geen database-ID en kan niet worden bijgewerkt.";
+    return;
+  }
+  journalSaving.value = true;
+  try {
+    const savedEntry = await apiRequest(
+      wasEditing ? `/journaalposten/${updatedEntry.id}` : "/journaalposten",
+      {
+        method: wasEditing ? "PATCH" : "POST",
         body: JSON.stringify({
           boekdatum: updatedEntry.date,
           boeknummer: updatedEntry.number,
           omschrijving: updatedEntry.description,
           regels: updatedEntry.lines.map((line) => ({
             rekeningcode: line.account,
-            externe_id: Number.isInteger(Number(line.externalId))
-              ? Number(line.externalId)
-              : null,
+            externe_id: line.externalId ? Number(line.externalId) : null,
             omschrijving: line.description || "",
             debet_bedrag: line.debit,
             credit_bedrag: line.credit,
-            btw_percentage: line.vatRate ?? null,
+            btw_percentage: journalMode.value === "single"
+              ? updatedEntry.vatRate
+              : line.vatRate ?? updatedEntry.vatRate,
+            btw_bedrag: journalMode.value === "split"
+              ? line.vatAmount ?? null
+              : null,
           })),
+          ...(bankImportId === null
+            ? {}
+            : {
+                banktransactie_id: bankImportId,
+                bank_rekeningcode: bankAccountCode,
+              }),
         }),
-      });
-    } catch (error) {
-      console.warn("Boeking kon niet in de database worden opgeslagen:", error.message);
-      journalFormError.value = error.message;
+      },
+    );
+    updatedEntry.id = savedEntry.id;
+    updatedEntry.code = savedEntry.boekcode ?? null;
+    updatedEntry.sequence = savedEntry.regelnummer ?? null;
+    if (wasEditing) {
+      const currentIndex = ledgerEntries.value.findIndex(
+        (entry) => entry.id === updatedEntry.id,
+      );
+      if (currentIndex >= 0) ledgerEntries.value.splice(currentIndex, 1, updatedEntry);
+      else ledgerEntries.value.unshift(updatedEntry);
+    } else {
+      ledgerEntries.value.unshift(updatedEntry);
     }
+    if (bankImportId !== null) {
+      const bankTransaction = bankImportEntries.value.find(
+        (entry) => Number(entry.id) === bankImportId,
+      );
+      if (bankTransaction) {
+        bankTransaction.status = "geboekt";
+        bankTransaction.journaalpost_id = savedEntry.id;
+        bankTransaction.grootboekrekening_code = bankAccountCode;
+        bankTransaction.boekcode = savedEntry.boekcode;
+        bankTransaction.regelnummer = savedEntry.regelnummer;
+        bankTransaction.tegenpartij_externe_id =
+          savedEntry.tegenpartij_externe_id ?? bankTransaction.tegenpartij_externe_id;
+        bankTransaction.tegenpartij_externe_naam =
+          externen.value.find(
+            (party) =>
+              String(party.id) ===
+              String(bankTransaction.tegenpartij_externe_id),
+          )?.naam ?? bankTransaction.tegenpartij_externe_naam;
+      }
+    }
+  } catch (error) {
+    journalFormError.value = `Boeking opslaan mislukt: ${error.message}`;
+    return;
+  } finally {
+    journalSaving.value = false;
   }
   showJournalModal.value = false;
   resetJournalForm();
   notify(
     wasEditing
       ? "De grootboekboeking is bijgewerkt."
-      : "De grootboektransactie is geboekt.",
+      : bankImportId !== null
+        ? "De bankregel is als journaalpost geboekt."
+        : "De grootboektransactie is geboekt.",
   );
 }
 
@@ -1024,6 +1604,207 @@ function syncBank() {
       "Bijgewerkt. Dit is een demo; er zijn geen echte transacties opgehaald.",
     );
   }, 900);
+}
+
+async function loadBankImportEntries() {
+  bankImportLoading.value = true;
+  try {
+    bankImportEntries.value = await apiRequest("/banktransacties");
+    bankImportLoadError.value = "";
+  } catch (error) {
+    bankImportLoadError.value = error.message;
+    console.warn("Banktransacties konden niet worden geladen:", error.message);
+  } finally {
+    bankImportLoading.value = false;
+  }
+}
+
+async function importBankXml(xml) {
+  const document = new DOMParser().parseFromString(xml, "application/xml");
+  if (document.querySelector("parsererror")) {
+    throw new Error("Het bestand bevat geen geldige XML.");
+  }
+
+  const root = document.documentElement;
+  if (
+    root.localName !== "Document" ||
+    !root.namespaceURI?.match(
+      /^urn:iso:std:iso:20022:tech:xsd:camt\.053\./,
+    )
+  ) {
+    throw new Error("Dit is geen ondersteund CAMT.053-bankafschrift.");
+  }
+
+  const child = (element, name) =>
+    Array.from(element?.children ?? []).find(
+      (candidate) => candidate.localName === name,
+    );
+  const textAt = (element, ...path) => {
+    const target = path.reduce(child, element);
+    return target?.textContent?.trim() ?? "";
+  };
+  const statements = Array.from(document.getElementsByTagNameNS("*", "Stmt"));
+  if (!statements.length) {
+    throw new Error("Er zijn geen transacties gevonden in dit bestand.");
+  }
+
+  const importedTransactions = [];
+  for (const statement of statements) {
+    const iban = textAt(statement, "Acct", "Id", "IBAN")
+      .replaceAll(/\s/g, "")
+      .toUpperCase();
+    if (!iban) {
+      throw new Error("Het bankafschrift bevat geen IBAN van de rekening.");
+    }
+
+    const entries = Array.from(statement.getElementsByTagNameNS("*", "Ntry"));
+    for (const entry of entries) {
+      const amountElement = child(entry, "Amt");
+      const amount = Number(amountElement?.textContent?.trim());
+      const direction = textAt(entry, "CdtDbtInd");
+      const date =
+        textAt(entry, "BookgDt", "Dt") ||
+        textAt(entry, "ValDt", "Dt") ||
+        textAt(entry, "BookgDt", "DtTm").slice(0, 10);
+      const details = child(entry, "NtryDtls");
+      const transactionDetails = child(details, "TxDtls");
+      const partyType = direction === "CRDT" ? "Dbtr" : "Cdtr";
+      const counterparty =
+        textAt(transactionDetails, "RltdPties", partyType, "Nm") ||
+        "";
+      const counterpartyIban = normalizeIban(
+        textAt(
+          transactionDetails,
+          "RltdPties",
+          `${partyType}Acct`,
+          "Id",
+          "IBAN",
+        ),
+      );
+      const description =
+        textAt(transactionDetails, "RmtInf", "Ustrd") ||
+        textAt(entry, "AddtlNtryInf") ||
+        "Banktransactie";
+      const reference =
+        textAt(entry, "NtryRef") ||
+        textAt(transactionDetails, "Refs", "TxId") ||
+        textAt(transactionDetails, "Refs", "EndToEndId");
+
+      if (
+        !Number.isFinite(amount) ||
+        amount <= 0 ||
+        !["CRDT", "DBIT"].includes(direction) ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(date)
+      ) {
+        throw new Error("Een transactie mist een geldig bedrag, datum of richting.");
+      }
+      if (amountElement.getAttribute("Ccy") !== "EUR") {
+        throw new Error("Alleen transacties in euro (EUR) kunnen worden ingelezen.");
+      }
+
+      importedTransactions.push({
+        rekening_iban: iban,
+        bank_referentie: reference,
+        boekdatum: date,
+        bedrag: direction === "CRDT" ? amount : -amount,
+        valuta: "EUR",
+        tegenpartij: counterparty,
+        tegenpartij_rekeningnummer: counterpartyIban,
+        omschrijving: description,
+      });
+    }
+  }
+
+  if (!importedTransactions.length) {
+    throw new Error("Er zijn geen transacties gevonden in dit bestand.");
+  }
+
+  const result = await apiRequest("/banktransacties/import", {
+    method: "POST",
+    body: JSON.stringify({ transacties: importedTransactions }),
+  });
+  await loadBankImportEntries();
+  return {
+    added: result.toegevoegd,
+    skipped: result.overgeslagen,
+    supplemented: result.aangevuld,
+  };
+}
+
+const normalizeIban = (value) =>
+  String(value ?? "").replaceAll(/\s/g, "").toUpperCase();
+
+function bookBankTransaction(transaction) {
+  const transactionIban = normalizeIban(transaction.rekening_iban);
+  const matchingBankAccount = ledgerAccounts.find(
+    (account) =>
+      account.category === "BALANS" &&
+      account.name.toUpperCase().includes("BANK") &&
+      transactionIban &&
+      normalizeIban(account.name).includes(transactionIban),
+  );
+  const bankAccount =
+    matchingBankAccount ??
+    ledgerAccounts.find(
+      (account) =>
+        account.category === "BALANS" &&
+        String(account.id) === accountRoleSettings.value.bankAccountId,
+    ) ??
+    ledgerAccounts.find((account) => account.code === "BANK");
+  if (!bankAccount) {
+    notify("Stel eerst de standaard bankrekening in bij Instellingen.");
+    return;
+  }
+  const bankAccountCode = bankAccount.code;
+  const matchedById = transaction.tegenpartij_externe_id
+    ? externen.value.find(
+        (party) =>
+          String(party.id) === String(transaction.tegenpartij_externe_id),
+      )
+    : null;
+  const matchingExternals = externen.value.filter(
+    (party) =>
+      transaction.tegenpartij_rekeningnummer &&
+      normalizeIban(party.rekeningnummer) ===
+        normalizeIban(transaction.tegenpartij_rekeningnummer),
+  );
+  const matchedExternal =
+    matchedById ??
+    (matchingExternals.length === 1 ? matchingExternals[0] : null);
+
+  resetJournalForm();
+  const baseBookNumber = `BNK-${transaction.id}`;
+  let bookNumber = baseBookNumber;
+  let suffix = 1;
+  while (ledgerEntries.value.some(
+    (entry) => entry.number.toLowerCase() === bookNumber.toLowerCase(),
+  )) {
+    bookNumber = `${baseBookNumber}-${suffix}`;
+    suffix += 1;
+  }
+
+  activeBankImportId.value = Number(transaction.id);
+  activeBankLedgerAccountCode.value = bankAccountCode;
+  journalForm.value.date = transaction.boekdatum.slice(0, 10);
+  journalForm.value.bookNumber = bookNumber;
+  journalForm.value.description = [transaction.tegenpartij, transaction.omschrijving]
+    .filter(Boolean)
+    .join(" — ");
+  journalForm.value.reference = transaction.bank_referentie;
+  journalForm.value.amount = Math.abs(Number(transaction.bedrag)).toFixed(2);
+  journalForm.value.vatRate = "0";
+  if (Number(transaction.bedrag) > 0) {
+    journalForm.value.debitAccount = bankAccountCode;
+    journalForm.value.creditExternalId = matchedExternal
+      ? String(matchedExternal.id)
+      : "";
+  } else {
+    journalForm.value.creditAccount = bankAccountCode;
+    journalForm.value.debitExternalId = matchedExternal
+      ? String(matchedExternal.id)
+      : "";
+  }
+  showJournalModal.value = true;
 }
 
 function downloadReport() {
@@ -1067,36 +1848,167 @@ async function apiRequest(path, options = {}) {
 
 function mapLedgerAccount(account) {
   const name = account.naam.toUpperCase();
-  const externalType =
-    account.rekeningcode === "DEBA"
-      ? "customer"
-      : account.rekeningcode === "CRED"
-        ? "supplier"
+  const isExternalRequired = Boolean(account.externe_verplicht);
+  const externalType = name.includes("DEBITEUR")
+    ? "klant"
+    : name.includes("CREDITEUR")
+      ? "leverancier"
+      : isExternalRequired
+        ? account.normale_zijde === "debit"
+          ? "klant"
+          : account.normale_zijde === "credit"
+            ? "leverancier"
+            : undefined
         : undefined;
-  return {
+  const isVatAccount =
+    name.includes("BTW") ||
+    name.includes("OMZETBELASTING") ||
+    name.includes("VOORBELASTING");
+  const isOutputVatAccount =
+    /AF TE DRAGEN|VERSCHULDIG|TE BETALEN/.test(name);
+  const isInputVatAccount =
+    /TE VERREKENEN|TE VORDEREN|VOORBELASTING|INKOOP.*BTW|BTW.*INKOOP|BTW OP AANKOOP|BTW OP INKOPEN/.test(
+      name,
+    );
+  const vatAccountType = isVatAccount
+    ? isOutputVatAccount
+      ? "output"
+      : isInputVatAccount
+        ? "input"
+        : undefined
+    : undefined;
+  const isRevenueAccount = [
+    "OPBRENGST",
+    "OMZET",
+    "VERKOOP",
+    "VERGOEDING",
+    "FOOI",
+    "SUBSIDIE",
+  ].some((term) => name.includes(term));
+  const vatDirection =
+    account.categorie === "W&V"
+      ? account.normale_zijde === "credit"
+        ? "output"
+        : "input"
+      : isRevenueAccount
+        ? "output"
+        : undefined;
+  const mappedAccount = {
     id: account.id,
     code: account.rekeningcode,
+    reknr: String(account.reknr ?? ""),
     name: account.naam,
     category: account.categorie,
-    categoryLabel: account.categorie === "BALANS" ? "Balans" : "Winst & verlies",
+    categoryLabel: account.categorie === "BALANS" ? "Balans" : "W & V",
     normalSide: account.normale_zijde,
     beginningBalance: Number(account.beginstand ?? 0),
     group: account.groep,
+    rubriek: Number(account.rubriek ?? 0),
     externalType,
-    externalRequired: Boolean(account.externe_verplicht),
-    vatDirection: name.includes("OPBRENGST") || name.includes("OMZET")
-      ? "output"
-      : account.categorie === "W&V"
-        ? "input"
-        : undefined,
+    externalRequired: isExternalRequired,
+    vatAccountType,
+    vatDirection,
+  };
+  return mappedAccount;
+}
+
+function suggestedAccountRoleSettings() {
+  const bankAccount =
+    ledgerAccounts.find(
+      (account) =>
+        account.category === "BALANS" &&
+        account.code === "BANK" &&
+        /[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}/.test(normalizeIban(account.name)),
+    ) ??
+    ledgerAccounts.find(
+      (account) =>
+        account.category === "BALANS" &&
+        account.name.toUpperCase().includes("BANK") &&
+        /[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}/.test(normalizeIban(account.name)),
+    ) ??
+    ledgerAccounts.find(
+      (account) =>
+        account.code === "BANK" && account.category === "BALANS",
+    );
+  return {
+    inputVatAccountId:
+      String(
+        ledgerAccounts.find((account) => account.vatAccountType === "input")?.id ??
+          "",
+      ),
+    outputVatAccountId:
+      String(
+        ledgerAccounts.find((account) => account.vatAccountType === "output")?.id ??
+          "",
+      ),
+    bankAccountId: String(bankAccount?.id ?? ""),
+    fiscalYear: new Date().getFullYear(),
+    invoiceStartNumber: 1,
+    salesAccountIds: ledgerAccounts
+      .filter((account) => account.vatDirection === "output")
+      .map((account) => String(account.id)),
+    configured: false,
   };
 }
 
+async function createLedgerAccount(account) {
+  const code = account.code.trim();
+  const name = account.name.trim();
+  const reknr = account.reknr.trim();
+  const rubriek = Number(reknr[0]);
+  const beginningBalance = Number(account.beginningBalance);
+
+  if (!/^[A-Za-z0-9/_.-]{1,32}$/.test(code)) {
+    throw new Error("Vul een geldige rekeningcode in.");
+  }
+  if (!name) throw new Error("De rekeningnaam is verplicht.");
+  if (!/^\d{1,8}$/.test(reknr)) {
+    throw new Error("RekNr moet uit 1 tot 8 cijfers bestaan.");
+  }
+  if (!rubrieken.value.some((item) => Number(item.nummer) === rubriek)) {
+    throw new Error(`Er bestaat geen rubriek voor RekNr dat begint met ${reknr[0]}.`);
+  }
+  if (!Number.isFinite(beginningBalance)) {
+    throw new Error("Vul een geldige beginstand in.");
+  }
+
+  const saved = await apiRequest("/grootboekrekeningen", {
+    method: "POST",
+    body: JSON.stringify({
+      rekeningcode: code.toUpperCase(),
+      naam: name,
+      categorie: account.category,
+      normale_zijde: account.normalSide,
+      rubriek,
+      externe_verplicht: account.externalRequired,
+      beginstand: Math.round(beginningBalance * 100) / 100,
+      reknr,
+    }),
+  });
+  const createdAccount = mapLedgerAccount(saved);
+  ledgerAccounts.push(createdAccount);
+  notify("Grootboekrekening toegevoegd.");
+  return createdAccount;
+}
+
 async function updateLedgerAccount(account) {
+  const currentAccount = ledgerAccounts.find((item) => item.id === account.id);
+  if (!currentAccount) throw new Error("Grootboekrekening niet meer beschikbaar.");
+  const previousCode = currentAccount.code;
+  const reknr = account.reknr.trim();
+  if (!/^\d{1,8}$/.test(reknr)) {
+    throw new Error("RekNr moet uit 1 tot 8 cijfers bestaan.");
+  }
+  const rubriek = Number(reknr[0]);
+  if (!rubrieken.value.some((item) => Number(item.nummer) === rubriek)) {
+    throw new Error(`Er bestaat geen rubriek voor RekNr dat begint met ${reknr[0]}.`);
+  }
   const saved = await apiRequest(`/grootboekrekeningen/${account.id}`, {
     method: "PATCH",
     body: JSON.stringify({
-      rekeningcode: account.code,
+      rekeningcode: account.code.trim().toUpperCase(),
+      reknr,
+      rubriek,
       naam: account.name,
       categorie: account.category,
       normale_zijde: account.normalSide,
@@ -1106,7 +2018,28 @@ async function updateLedgerAccount(account) {
   });
   const index = ledgerAccounts.findIndex((item) => item.id === saved.id);
   if (index < 0) throw new Error("Grootboekrekening niet meer beschikbaar.");
-  ledgerAccounts.splice(index, 1, mapLedgerAccount(saved));
+  const updatedAccount = mapLedgerAccount(saved);
+  ledgerAccounts.splice(index, 1, updatedAccount);
+
+  if (previousCode !== updatedAccount.code) {
+    const replaceAccountCode = (lines) => {
+      for (const line of lines) {
+        if (line.account === previousCode) line.account = updatedAccount.code;
+      }
+    };
+
+    for (const entry of ledgerEntries.value) replaceAccountCode(entry.lines);
+    for (const invoice of invoices.value) replaceAccountCode(invoice.lines ?? []);
+    replaceAccountCode(invoiceForm.value.lines);
+    replaceAccountCode(journalForm.value.lines);
+    if (journalForm.value.debitAccount === previousCode) {
+      journalForm.value.debitAccount = updatedAccount.code;
+    }
+    if (journalForm.value.creditAccount === previousCode) {
+      journalForm.value.creditAccount = updatedAccount.code;
+    }
+  }
+
   notify("Grootboekrekening bijgewerkt.");
 }
 
@@ -1128,9 +2061,58 @@ async function updateCompanyDetails(details) {
   return saved;
 }
 
+async function updateAccountRoleSettings(settings) {
+  const saved = await apiRequest("/boekhoudinstellingen", {
+    method: "PUT",
+    body: JSON.stringify({
+      inputVatAccountId: settings.inputVatAccountId || null,
+      outputVatAccountId: settings.outputVatAccountId || null,
+      bankAccountId: settings.bankAccountId || null,
+      fiscalYear: settings.fiscalYear,
+      invoiceStartNumber: settings.invoiceStartNumber,
+      salesAccountIds: settings.salesAccountIds,
+    }),
+  });
+  accountRoleSettings.value = saved;
+  accountRoleSettingsLoadError.value = "";
+  notify("Boekhoudinstellingen opgeslagen.");
+  return saved;
+}
+
+async function addPurchaseInvoice(invoice) {
+  if (!supplierLedgerAccount.value) {
+    throw new Error("Er is geen crediteurenrekening ingesteld in het grootboek.");
+  }
+  const saved = await apiRequest("/inkoopfacturen", {
+    method: "POST",
+    body: JSON.stringify({
+      ...invoice,
+      crediteurenrekening_id: supplierLedgerAccount.value.id,
+      voorbelasting_rekening_id: inputVatAccount.value?.id ?? null,
+    }),
+  });
+  purchaseInvoices.value.unshift(saved);
+  purchaseInvoicesLoadError.value = "";
+  ledgerEntries.value.unshift({
+    ...saved.journaalpost,
+    reference: saved.factuurnummer,
+    vatRate: 0,
+    amountIncludesVat: false,
+    entryMode: "purchaseInvoice",
+  });
+  notify("Inkoopfactuur opgeslagen en geboekt.");
+}
+
 onMounted(async () => {
   try {
     const data = await apiRequest("/startgegevens");
+
+    if (data.rubrieken?.length) {
+      rubrieken.value = data.rubrieken.map((rubriek) => ({
+        nummer: Number(rubriek.nummer),
+        omschrijving: rubriek.Omschrijving,
+      }));
+    }
 
     if (data.grootboekrekeningen?.length) {
       ledgerAccounts.splice(
@@ -1140,18 +2122,23 @@ onMounted(async () => {
       );
     }
 
-    if (data.externen?.length) {
-      externen.value = data.externen.map((party) => ({
-        id: party.id,
-        name: party.naam,
-        type: {
-          klant: "customer",
-          leverancier: "supplier",
-          beide: "both",
-        }[party.relatietype] || "customer",
-        contact: party.contactpersoon || "",
-        email: party.emailadres || "",
-      }));
+    externen.value = data.externen ?? [];
+
+    accountRoleSettings.value = suggestedAccountRoleSettings();
+    try {
+      const savedSettings = await apiRequest("/boekhoudinstellingen");
+      accountRoleSettings.value = savedSettings.configured
+        ? savedSettings
+        : {
+            ...suggestedAccountRoleSettings(),
+            fiscalYear: savedSettings.fiscalYear,
+            invoiceStartNumber: savedSettings.invoiceStartNumber,
+          };
+    } catch (error) {
+      accountRoleSettingsLoadError.value = error.message;
+      console.warn("Boekhoudinstellingen konden niet worden geladen:", error.message);
+    } finally {
+      accountRoleSettingsLoading.value = false;
     }
 
     if (data.facturen?.length) {
@@ -1169,6 +2156,10 @@ onMounted(async () => {
           description: line.omschrijving,
           account: line.rekeningcode,
           netAmount: line.netto_bedrag,
+          productId: line.product_dienst_id ?? "",
+          quantity: line.aantal ?? 1,
+          unit: line.eenheid ?? "",
+          unitPrice: line.stukprijs ?? line.netto_bedrag,
           vatRate: line.btw_percentage,
           vatAmount: line.btw_bedrag,
           total: Number(line.netto_bedrag) + Number(line.btw_bedrag),
@@ -1176,6 +2167,7 @@ onMounted(async () => {
         linesByInvoice.set(line.factuur_id, lines);
       }
       invoices.value = data.facturen.map((invoice) => ({
+        id: invoice.id,
         number: invoice.factuurnummer,
         customer: invoice.klant_naam,
         customerId: invoice.klant_id,
@@ -1194,6 +2186,7 @@ onMounted(async () => {
         due: invoice.vervaldatum ? shortDate(invoice.vervaldatum.slice(0, 10)) : "",
         amount: invoice.totaal,
         status: statusMap[invoice.status] || "Concept",
+        statusCode: invoice.status,
       }));
     }
 
@@ -1207,22 +2200,63 @@ onMounted(async () => {
           credit: line.credit_bedrag,
           externalId: line.externe_id || "",
           description: line.omschrijving || "",
+          vatRate: line.btw_percentage,
+          vatAmount: line.btw_bedrag,
         });
         linesByEntry.set(line.journaalpost_id, lines);
       }
       ledgerEntries.value = data.journaalposten.map((entry) => ({
+        id: entry.id,
         number: entry.boeknummer,
+        code: entry.boekcode ?? null,
+        sequence: entry.regelnummer ?? null,
         date: entry.boekdatum.slice(0, 10),
         description: entry.omschrijving,
         reference: "—",
-        vatRate: 0,
+        vatRate: (linesByEntry.get(entry.id) || [])
+          .find((line) => line.vatRate !== null && line.vatRate !== undefined)
+          ?.vatRate ?? 0,
         amountIncludesVat: false,
         entryMode: "journal",
         lines: linesByEntry.get(entry.id) || [],
       }));
     }
+
+    for (const invoice of invoices.value) {
+      const postingNumber = `VF-${invoice.number}`;
+      const existingPosting = ledgerEntries.value.find(
+        (entry) => entry.number.toLowerCase() === postingNumber.toLowerCase(),
+      );
+      if (existingPosting) {
+        existingPosting.entryMode = "invoice";
+        existingPosting.invoiceNumber = invoice.number;
+        continue;
+      }
+
+      const posting = createInvoicePosting(invoice);
+      if (posting) ledgerEntries.value.push(posting);
+    }
   } catch (error) {
     console.warn("Databasegegevens konden niet worden geladen:", error.message);
+    if (accountRoleSettingsLoading.value) {
+      accountRoleSettings.value = suggestedAccountRoleSettings();
+      accountRoleSettingsLoadError.value = error.message;
+      accountRoleSettingsLoading.value = false;
+    }
+  }
+
+  try {
+    purchaseInvoices.value = await apiRequest("/inkoopfacturen");
+  } catch (error) {
+    purchaseInvoicesLoadError.value = error.message;
+    console.warn("Inkoopfacturen konden niet worden geladen:", error.message);
+  }
+
+  try {
+    products.value = await apiRequest("/producten-diensten");
+  } catch (error) {
+    productsLoadError.value = error.message;
+    console.warn("Producten en diensten konden niet worden geladen:", error.message);
   }
 
   try {
@@ -1233,6 +2267,8 @@ onMounted(async () => {
   } finally {
     companyDetailsLoading.value = false;
   }
+
+  await loadBankImportEntries();
 });
 
 provide("bookkeeping", {
@@ -1243,18 +2279,23 @@ provide("bookkeeping", {
   showInvoiceModal,
   editingInvoiceNumber,
   showJournalModal,
-  showExternalModal,
+  openCreateExternalModal,
+  openCreateLedgerAccountModal,
   journalQuery,
   journalFormError,
+  journalSaving,
   journalMode,
   editingBookNumber,
-  externalForm,
-  externalFormError,
   journalForm,
+  activeBankImportId,
+  splitJournalDraft,
   emailInvoice,
   emailRecipient,
   connected,
   syncing,
+  bankImportEntries,
+  bankImportLoadError,
+  bankImportLoading,
   toast,
   toastTimer,
   invoiceFormError,
@@ -1266,18 +2307,37 @@ provide("bookkeeping", {
   invoiceGrossTotal,
   todayLabel,
   invoices,
+  purchaseInvoices,
+  purchaseInvoicesLoadError,
+  addPurchaseInvoice,
   transactions,
+  rubrieken,
   ledgerAccounts,
+  createLedgerAccount,
   updateLedgerAccount,
   removeLedgerAccount,
   salesAccounts,
+  products,
+  productsLoadError,
+  openProductModal,
+  openInvoiceExternalModal,
+  openInvoiceAccountModal,
+  openInvoiceProductModal,
+  selectInvoiceProduct,
+  saveProduct,
+  removeProduct,
   externen,
+  updateExternal,
   ledgerEntries,
   navItems,
   companyDetails,
   companyDetailsLoading,
   companyDetailsLoadError,
   updateCompanyDetails,
+  accountRoleSettings,
+  accountRoleSettingsLoading,
+  accountRoleSettingsLoadError,
+  updateAccountRoleSettings,
   money,
   shortDate,
   statusClass,
@@ -1315,10 +2375,13 @@ provide("bookkeeping", {
   onJournalAccountChange,
   onQuickAccountChange,
   editJournalEntry,
+  removeJournalEntry,
   resetJournalForm,
   addJournalEntry,
   connectBank,
   syncBank,
+  importBankXml,
+  bookBankTransaction,
   downloadReport,
 });
 </script>
@@ -1495,739 +2558,26 @@ provide("bookkeeping", {
       </div>
     </Transition>
 
-    <Transition name="modal">
-      <div
-        v-if="showJournalModal"
-        class="modal-backdrop fixed inset-0 z-40 flex items-center justify-center overflow-y-auto p-4"
-        @click.self="showJournalModal = false">
-        <section
-          class="modal-card max-w-190 my-auto w-full rounded-2xl bg-white p-6 shadow-2xl sm:p-7"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="journal-modal-title">
-          <div class="mb-6 flex items-start justify-between">
-            <div>
-              <span
-                class="flex h-9 w-9 items-center justify-center rounded-xl bg-[#edf4ee] text-[#54735c]"
-                ><BookOpen :size="17"
-              /></span>
-              <h2
-                id="journal-modal-title"
-                class="mt-4 text-[17px] font-semibold">
-                {{
-                  editingBookNumber
-                    ? "Boeking aanpassen"
-                    : "Nieuwe grootboekboeking"
-                }}
-              </h2>
-              <p class="text-(--color-surface) mt-1 text-xs">
-                Boek debet en credit in balans.
-              </p>
-            </div>
-            <button
-              class="text-(--color-surface) hover:bg-(--color-hover) rounded-lg p-1.5"
-              aria-label="Sluiten"
-              @click="showJournalModal = false">
-              <X :size="17" />
-            </button>
-          </div>
-          <form class="space-y-5" @submit.prevent="addJournalEntry">
-            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label class="form-label"
-                >Datum<input
-                  v-model="journalForm.date"
-                  required
-                  type="date"
-                  class="form-input"
-              /></label>
-              <label class="form-label"
-                >Boeknummer<input
-                  v-model="journalForm.bookNumber"
-                  required
-                  class="form-input"
-                  placeholder="Bijv. BK-2026-006"
-              /></label>
-              <label class="form-label sm:col-span-2"
-                >Omschrijving<input
-                  v-model="journalForm.description"
-                  required
-                  class="form-input"
-                  placeholder="Bijv. betaling van klant"
-              /></label>
-              <label class="form-label sm:col-span-2"
-                >Referentie
-                <span class="text-(--color-surface) font-normal">(optioneel)</span
-                ><input
-                  v-model="journalForm.reference"
-                  class="form-input"
-                  placeholder="Factuurnummer of bankreferentie"
-              /></label>
-            </div>
-            <div class="bg-(--color-hover) inline-flex rounded-lg p-1">
-              <button
-                v-if="!editingBookNumber || journalMode === 'single'"
-                type="button"
-                class="rounded-md px-3 py-1.5 text-xs font-medium"
-                :class="
-                  journalMode === 'single'
-                    ? 'bg-white text-(--color-surface) shadow-xs'
-                    : 'text-(--color-surface)'
-                "
-                @click="
-                  journalMode = 'single';
-                  journalFormError = '';
-                ">
-                Eén regel
-              </button>
-              <button
-                type="button"
-                class="rounded-md px-3 py-1.5 text-xs font-medium"
-                :class="
-                  journalMode === 'split'
-                    ? 'bg-white text-(--color-surface) shadow-xs'
-                    : 'text-(--color-surface)'
-                "
-                @click="
-                  journalMode = 'split';
-                  journalFormError = '';
-                ">
-                Meerdere regels
-              </button>
-            </div>
-            <p
-              v-if="journalMode === 'single'"
-              class="text-(--color-surface) text-xs">
-              De btw wordt automatisch uitgesplitst naar Btw te vorderen of Btw
-              af te dragen.
-            </p>
-            <p v-else class="text-(--color-surface) text-xs">
-              In deze stand voer je btw- en andere splitsingen zelf als
-              grootboekregels in; het btw-percentage wordt bij de boeking
-              bewaard.
-            </p>
-            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label class="form-label"
-                >BTW %
-                <select v-model="journalForm.vatRate" class="form-input">
-                  <option value="0">0%</option>
-                  <option value="9">9%</option>
-                  <option value="21">21%</option>
-                </select>
-              </label>
-              <label class="form-label"
-                >Bedrag ingevoerd als
-                <select
-                  v-model="journalForm.amountIncludesVat"
-                  class="form-input">
-                  <option :value="true">Inclusief btw</option>
-                  <option :value="false">Exclusief btw</option>
-                </select>
-              </label>
-            </div>
-            <div
-              v-if="journalMode === 'single'"
-              class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <label class="form-label"
-                >Debetrekening
-                <select
-                  v-model="journalForm.debitAccount"
-                  class="form-input"
-                  @change="onQuickAccountChange('debit')">
-                  <option
-                    v-for="account in ledgerAccounts"
-                    :key="account.code"
-                    :value="account.code">
-                    {{ account.code }} — {{ account.name }}
-                  </option>
-                </select>
-              </label>
-              <label class="form-label"
-                >Creditrekening
-                <select
-                  v-model="journalForm.creditAccount"
-                  class="form-input"
-                  @change="onQuickAccountChange('credit')">
-                  <option
-                    v-for="account in ledgerAccounts"
-                    :key="account.code"
-                    :value="account.code">
-                    {{ account.code }} — {{ account.name }}
-                  </option>
-                </select>
-              </label>
-              <label class="form-label sm:col-span-2"
-                >Bedrag<input
-                  v-model="journalForm.amount"
-                  required
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  class="form-input"
-                  placeholder="0,00"
-              /></label>
-              <label
-                v-if="externalsForAccount(journalForm.debitAccount).length"
-                class="form-label"
-                >Klant / leverancier bij debet
-                <select
-                  v-model="journalForm.debitExternalId"
-                  class="form-input">
-                  <option value="">Selecteer externe</option>
-                  <option
-                    v-for="party in externalsForAccount(
-                      journalForm.debitAccount,
-                    )"
-                    :key="party.id"
-                    :value="party.id">
-                    {{ party.name }}
-                  </option>
-                </select>
-              </label>
-              <label
-                v-if="externalsForAccount(journalForm.creditAccount).length"
-                class="form-label"
-                >Klant / leverancier bij credit
-                <select
-                  v-model="journalForm.creditExternalId"
-                  class="form-input">
-                  <option value="">Selecteer externe</option>
-                  <option
-                    v-for="party in externalsForAccount(
-                      journalForm.creditAccount,
-                    )"
-                    :key="party.id"
-                    :value="party.id">
-                    {{ party.name }}
-                  </option>
-                </select>
-              </label>
-              <div
-                class="flex items-center justify-between rounded-lg bg-[#f7f8f6] px-3.5 py-3 text-xs sm:col-span-2">
-                <span class="text-(--color-surface)"
-                  >Debet
-                  <strong class="text-(--color-surface) ml-1">{{
-                    money(draftDebits)
-                  }}</strong></span
-                >
-                <span class="text-(--color-surface)"
-                  >Credit
-                  <strong class="text-(--color-surface) ml-1">{{
-                    money(draftCredits)
-                  }}</strong></span
-                >
-                <span class="text-(--color-surface)"
-                  >BTW
-                  <strong class="text-(--color-surface) ml-1">{{
-                    money(draftVatAmount)
-                  }}</strong></span
-                >
-                <span class="flex items-center gap-1 text-[#54735c]"
-                  ><Check :size="13" /> In balans</span
-                >
-              </div>
-            </div>
-            <template v-else>
-              <div class="overflow-x-auto rounded-lg border border-slate-200">
-                <table class="min-w-195 w-full text-left">
-                  <thead>
-                    <tr class="table-head">
-                      <th>GROOTBOEKREKENING</th>
-                      <th>KLANT / LEVERANCIER</th>
-                      <th>DEBET (€)</th>
-                      <th>CREDIT (€)</th>
-                      <th></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr
-                      v-for="(line, index) in journalForm.lines"
-                      :key="index"
-                      class="border-t border-slate-100">
-                      <td class="p-2.5">
-                        <select
-                          v-model="line.account"
-                          class="journal-input w-full"
-                          @change="onJournalAccountChange(line)">
-                          <option
-                            v-for="account in ledgerAccounts"
-                            :key="account.code"
-                            :value="account.code">
-                            {{ account.code }} — {{ account.name }}
-                          </option>
-                        </select>
-                      </td>
-                      <td class="p-2.5">
-                        <select
-                          v-if="externalsForAccount(line.account).length"
-                          v-model="line.externalId"
-                          class="journal-input w-full"
-                          :aria-required="
-                            accountForCode(line.account)?.externalRequired ??
-                            false
-                          "
-                          aria-label="Klant of leverancier">
-                          <option value="">
-                            {{
-                              accountForCode(line.account)?.externalRequired
-                                ? "Selecteer verplicht"
-                                : "Geen externe"
-                            }}
-                          </option>
-                          <option
-                            v-for="party in externalsForAccount(line.account)"
-                            :key="party.id"
-                            :value="party.id">
-                            {{ party.name }}
-                          </option>
-                        </select>
-                        <span v-else class="text-(--color-surface) px-2 text-xs"
-                          >—</span
-                        >
-                      </td>
-                      <td class="p-2.5">
-                        <input
-                          v-model="line.debit"
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          class="journal-input w-full text-right"
-                          placeholder="0,00"
-                          aria-label="Debetbedrag" />
-                      </td>
-                      <td class="p-2.5">
-                        <input
-                          v-model="line.credit"
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          class="journal-input w-full text-right"
-                          placeholder="0,00"
-                          aria-label="Creditbedrag" />
-                      </td>
-                      <td class="w-10 p-2">
-                        <button
-                          type="button"
-                          class="table-action"
-                          :disabled="journalForm.lines.length <= 2"
-                          aria-label="Regel verwijderen"
-                          @click="removeJournalLine(index)">
-                          <X :size="14" />
-                        </button>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <div class="flex flex-wrap items-center justify-between gap-3">
-                <button
-                  type="button"
-                  class="text-(--color-surface) hover:bg-(--color-hover) flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium"
-                  @click="addJournalLine">
-                  <Plus :size="13" /> Regel toevoegen
-                </button>
-                <div class="flex gap-5 text-xs">
-                  <span class="text-(--color-surface)"
-                    >Debet
-                    <strong class="text-(--color-surface) ml-1">{{
-                      money(draftDebits)
-                    }}</strong></span
-                  ><span class="text-(--color-surface)"
-                    >Credit
-                    <strong class="text-(--color-surface) ml-1">{{
-                      money(draftCredits)
-                    }}</strong></span
-                  >
-                </div>
-              </div>
-            </template>
-            <p
-              v-if="journalFormError"
-              class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48]">
-              {{ journalFormError }}
-            </p>
-            <div class="flex justify-end gap-2 border-t border-slate-100 pt-4">
-              <button
-                type="button"
-                class="text-(--color-surface) hover:bg-(--color-hover) h-9 rounded-lg border border-slate-200 px-3.5 text-xs font-medium"
-                @click="showJournalModal = false">
-                Annuleren
-              </button>
-              <button
-                type="submit"
-                class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold">
-                <Check :size="14" />
-                {{
-                  editingBookNumber ? "Wijzigingen opslaan" : "Boeking opslaan"
-                }}
-              </button>
-            </div>
-          </form>
-        </section>
-      </div>
-    </Transition>
+    <CreateJournalModal />
 
-    <Transition name="modal">
-      <div
-        v-if="showExternalModal"
-        class="modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4"
-        @click.self="showExternalModal = false">
-        <section
-          class="modal-card max-w-115 w-full rounded-2xl bg-white p-6 shadow-2xl sm:p-7"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="external-modal-title">
-          <div class="mb-6 flex items-start justify-between">
-            <div>
-              <span
-                class="flex h-9 w-9 items-center justify-center rounded-xl bg-[#edf4ee] text-[#54735c]"
-                ><UsersRound :size="17"
-              /></span>
-              <h2
-                id="external-modal-title"
-                class="mt-4 text-[17px] font-semibold">
-                Nieuwe klant of leverancier
-              </h2>
-              <p class="text-(--color-surface) mt-1 text-xs">
-                Daarna selecteer je deze bij Debiteuren- of
-                Crediteurenboekingen.
-              </p>
-            </div>
-            <button
-              class="text-(--color-surface) hover:bg-(--color-hover) rounded-lg p-1.5"
-              aria-label="Sluiten"
-              @click="showExternalModal = false">
-              <X :size="17" />
-            </button>
-          </div>
-          <form class="space-y-4" @submit.prevent="addExternal">
-            <label class="form-label"
-              >Naam<input
-                v-model="externalForm.name"
-                required
-                class="form-input"
-                placeholder="Bedrijfsnaam"
-            /></label>
-            <label class="form-label"
-              >Type
-              <select v-model="externalForm.type" class="form-input">
-                <option value="customer">Klant / debiteur</option>
-                <option value="supplier">Leverancier / crediteur</option>
-                <option value="both">Beide</option>
-              </select>
-            </label>
-            <label class="form-label"
-              >E-mailadres
-              <span class="text-(--color-surface) font-normal">(optioneel)</span
-              ><input
-                v-model="externalForm.email"
-                type="email"
-                class="form-input"
-                placeholder="boekhouding@bedrijf.nl"
-            /></label>
-            <label class="form-label"
-              >Contactpersoon
-              <span class="text-(--color-surface) font-normal">(optioneel)</span
-              ><input
-                v-model="externalForm.contact"
-                class="form-input"
-                placeholder="Naam contactpersoon"
-            /></label>
-            <p
-              v-if="externalFormError"
-              class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48]">
-              {{ externalFormError }}
-            </p>
-            <div class="flex justify-end gap-2 border-t border-slate-100 pt-4">
-              <button
-                type="button"
-                class="text-(--color-surface) hover:bg-(--color-hover) h-9 rounded-lg border border-slate-200 px-3.5 text-xs font-medium"
-                @click="showExternalModal = false">
-                Annuleren
-              </button>
-              <button
-                type="submit"
-                class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold">
-                <Plus :size="14" /> Relatie toevoegen
-              </button>
-            </div>
-          </form>
-        </section>
-      </div>
-    </Transition>
+    <InvoiceEmailModal />
 
-    <Transition name="modal">
-      <div
-        v-if="emailInvoice"
-        class="modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4"
-        @click.self="emailInvoice = null">
-        <section
-          class="modal-card max-w-115 w-full rounded-2xl bg-white p-6 shadow-2xl sm:p-7"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="email-modal-title">
-          <div class="mb-6 flex items-start justify-between">
-            <div>
-              <span
-                class="flex h-9 w-9 items-center justify-center rounded-xl bg-[#edf4ee] text-[#54735c]"
-                ><Mail :size="17"
-              /></span>
-              <h2 id="email-modal-title" class="mt-4 text-[17px] font-semibold">
-                Factuur mailen
-              </h2>
-              <p class="text-(--color-surface) mt-1 text-xs">
-                {{ emailInvoice.number }} · {{ money(emailInvoice.amount) }}
-              </p>
-            </div>
-            <button
-              class="text-(--color-surface) hover:bg-(--color-hover) rounded-lg p-1.5"
-              aria-label="Sluiten"
-              @click="emailInvoice = null">
-              <X :size="17" />
-            </button>
-          </div>
-          <form class="space-y-4" @submit.prevent="sendInvoice">
-            <label class="form-label"
-              >E-mailadres ontvanger<input
-                v-model="emailRecipient"
-                required
-                type="email"
-                class="form-input"
-                placeholder="klant@bedrijf.nl"
-            /></label>
-            <div class="bg-(--color-hover) rounded-lg border border-slate-100 p-3.5">
-              <p class="text-(--color-surface) text-xs font-semibold">
-                Voorbeeld e-mail
-              </p>
-              <p class="text-(--color-surface) mt-2 text-xs">
-                Onderwerp: Factuur {{ emailInvoice.number }} van
-                {{ companyDetails.bedrijfsnaam || "Bedrijfsnaam" }}
-              </p>
-              <p class="text-(--color-surface) mt-1 text-xs leading-relaxed">
-                In deze demo wordt geen e-mail verstuurd. De factuur krijgt na
-                bevestigen de status ‘Verzonden’.
-              </p>
-            </div>
-            <div class="flex justify-end gap-2 border-t border-slate-100 pt-4">
-              <button
-                type="button"
-                class="text-(--color-surface) hover:bg-(--color-hover) h-9 rounded-lg border border-slate-200 px-3.5 text-xs font-medium"
-                @click="emailInvoice = null">
-                Annuleren
-              </button>
-              <button
-                type="submit"
-                class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold">
-                <Mail :size="14" /> Bevestig demo
-              </button>
-            </div>
-          </form>
-        </section>
-      </div>
-    </Transition>
+    <CreateInvoiceModal />
 
-    <Transition name="modal">
-      <div
-        v-if="showInvoiceModal"
-        class="modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4"
-        @click.self="showInvoiceModal = false">
-        <section
-          class="modal-card max-w-212.5 my-auto max-h-[calc(100vh-32px)] w-full overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl sm:p-7"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="invoice-modal-title">
-          <div class="mb-6 flex items-start justify-between">
-            <div>
-              <span
-                class="flex h-9 w-9 items-center justify-center rounded-xl bg-[#edf4ee] text-[#54735c]"
-                ><FilePlus2 :size="17"
-              /></span>
-              <h2
-                id="invoice-modal-title"
-                class="mt-4 text-[17px] font-semibold">
-                {{
-                  editingInvoiceNumber ? "Factuur aanpassen" : "Nieuwe factuur"
-                }}
-              </h2>
-              <p class="text-(--color-surface) mt-1 text-xs">
-                Factuurregels worden direct op Debiteuren en de gekozen
-                tegenrekeningen geboekt.
-              </p>
-            </div>
-            <button
-              class="text-(--color-surface) hover:bg-(--color-hover) rounded-lg p-1.5"
-              aria-label="Sluiten"
-              @click="showInvoiceModal = false">
-              <X :size="17" />
-            </button>
-          </div>
-          <form class="space-y-4" @submit.prevent="addInvoice">
-            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              <label class="form-label"
-                >Klant / debiteur
-                <select
-                  v-model="invoiceForm.customerId"
-                  required
-                  class="form-input"
-                  @change="updateInvoiceEmail">
-                  <option value="" disabled>Selecteer een klant</option>
-                  <option
-                    v-for="customer in customers"
-                    :key="customer.id"
-                    :value="customer.id">
-                    {{ customer.name }}
-                  </option>
-                </select>
-              </label>
-              <label class="form-label"
-                >Factuurdatum<input
-                  v-model="invoiceForm.date"
-                  required
-                  type="date"
-                  class="form-input"
-              /></label>
-              <label class="form-label"
-                >Factuurnummer<input
-                  v-model="invoiceForm.number"
-                  required
-                  readonly
-                  class="form-input bg-(--color-hover)"
-              /></label>
-              <label class="form-label"
-                >E-mailadres<input
-                  v-model="invoiceForm.email"
-                  type="email"
-                  class="form-input"
-                  placeholder="Automatisch uit klantkaart"
-              /></label>
-            </div>
-            <section class="overflow-x-auto rounded-lg border border-slate-200">
-              <table class="min-w-175 w-full text-left">
-                <thead>
-                  <tr class="table-head">
-                    <th>OMSCHRIJVING</th>
-                    <th>TEGENREKENING</th>
-                    <th>BEDRAG EXCL. BTW</th>
-                    <th>BTW %</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="(line, index) in invoiceForm.lines"
-                    :key="index"
-                    class="border-t border-slate-100">
-                    <td class="p-2.5">
-                      <input
-                        v-model="line.description"
-                        required
-                        class="journal-input w-full"
-                        placeholder="Omschrijving"
-                        aria-label="Factuurregel omschrijving" />
-                    </td>
-                    <td class="p-2.5">
-                      <select
-                        v-model="line.account"
-                        required
-                        class="journal-input w-full"
-                        aria-label="Tegenrekening">
-                        <option
-                          v-for="account in salesAccounts"
-                          :key="account.code"
-                          :value="account.code">
-                          {{ account.code }} — {{ account.name }}
-                        </option>
-                      </select>
-                    </td>
-                    <td class="p-2.5">
-                      <input
-                        v-model="line.amount"
-                        required
-                        type="number"
-                        min="0.01"
-                        step="0.01"
-                        class="journal-input w-full text-right"
-                        placeholder="0,00"
-                        aria-label="Bedrag exclusief btw" />
-                    </td>
-                    <td class="p-2.5">
-                      <select
-                        v-model="line.vatRate"
-                        class="journal-input w-full"
-                        aria-label="Btw percentage">
-                        <option value="0">0%</option>
-                        <option value="9">9%</option>
-                        <option value="21">21%</option>
-                      </select>
-                    </td>
-                    <td class="w-10 p-2">
-                      <button
-                        type="button"
-                        class="table-action"
-                        :disabled="invoiceForm.lines.length <= 1"
-                        aria-label="Factuurregel verwijderen"
-                        @click="removeInvoiceLine(index)">
-                        <X :size="14" />
-                      </button>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </section>
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <button
-                type="button"
-                class="text-(--color-surface) hover:bg-(--color-hover) flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium"
-                @click="addInvoiceLine">
-                <Plus :size="13" /> Factuurregel toevoegen
-              </button>
-              <div
-                class="flex flex-wrap justify-end gap-x-5 gap-y-1 text-xs">
-                <span class="text-(--color-surface)"
-                  >Excl. btw
-                  <strong class="text-(--color-surface) ml-1">{{
-                    money(invoiceNetTotal)
-                  }}</strong></span
-                >
-                <span class="text-(--color-surface)"
-                  >Btw
-                  <strong class="text-(--color-surface) ml-1">{{
-                    money(invoiceVatTotal)
-                  }}</strong></span
-                >
-                <span class="text-(--color-surface)"
-                  >Totaal
-                  <strong class="ml-1">{{
-                    money(invoiceGrossTotal)
-                  }}</strong></span
-                >
-              </div>
-            </div>
-            <p
-              v-if="invoiceFormError"
-              class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48]">
-              {{ invoiceFormError }}
-            </p>
-            <div class="flex justify-end gap-2 border-t border-slate-100 pt-4">
-              <button
-                type="button"
-                class="text-(--color-surface) hover:bg-(--color-hover) h-9 rounded-lg border border-slate-200 px-3.5 text-xs font-medium"
-                @click="showInvoiceModal = false">
-                Annuleren
-              </button>
-              <button
-                type="submit"
-                class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold">
-                <Plus :size="14" />
-                {{
-                  editingInvoiceNumber
-                    ? "Factuur bijwerken"
-                    : "Maak factuur & boek"
-                }}
-              </button>
-            </div>
-          </form>
-        </section>
-      </div>
-    </Transition>
+    <CreateExternalModal
+      :open="showCreateExternalModal"
+      :initial-values="externalCreateInitialValues"
+      @close="closeCreateExternalModal"
+      @created="handleExternalCreated" />
+    <CreateLedgerAccountModal
+      :open="showCreateLedgerAccountModal"
+      :initial-values="ledgerAccountCreateInitialValues"
+      @close="closeCreateLedgerAccountModal"
+      @created="handleLedgerAccountCreated" />
+    <ProductDienstModal
+      :open="showProductModal"
+      :product="productModalItem"
+      @close="closeProductModal"
+      @saved="handleProductSaved" />
   </div>
 </template>

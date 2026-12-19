@@ -6,178 +6,260 @@ import {
   CircleHelp,
   Landmark,
 } from "@lucide/vue";
+import FooterInfo from "../components/FooterInfo.vue";
 
 const {
   connected,
   syncing,
-  transactions,
+  bankImportEntries,
+  bankImportLoadError,
+  bankImportLoading,
   money,
+  shortDate,
   notify,
   connectBank,
   syncBank,
+  importBankXml,
+  bookBankTransaction,
 } = inject("bookkeeping");
+
+async function handleBankXmlFile(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+
+  try {
+    const result = await importBankXml(await file.text());
+    const messages = [
+      result.added
+        ? `${result.added} transactie(s) ingelezen`
+        : "Geen nieuwe transacties",
+    ];
+    if (result.skipped) messages.push(`${result.skipped} overgeslagen als dubbel`);
+    if (result.supplemented) {
+      messages.push(`bij ${result.supplemented} bestaande regel(s) het tegenpartij-IBAN aangevuld`);
+    }
+    notify(`${messages.join("; ")}.`);
+  } catch (error) {
+    notify(`XML import mislukt: ${error.message}`);
+  } finally {
+    event.target.value = "";
+  }
+}
 </script>
 
 <template>
-  <div class="mb-7 flex flex-wrap items-end justify-between gap-4">
-    <div>
-      <p class="mb-1.5 text-xs font-medium text-slate-400">
-        FINANCIËN
-      </p>
-      <h1 class="text-[27px] font-semibold tracking-[-1.1px]">Bank</h1>
-      <p class="mt-1 text-[13px] text-slate-500">
-        Je zakelijke rekening en transacties.
-      </p>
-    </div>
-    <button
-      v-if="connected"
-      class="flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-600"
-      :disabled="syncing"
-      @click="syncBank">
-      <ArrowDownLeft :size="15" />
-      {{ syncing ? "Bijwerken…" : "Synchroniseren" }}
-    </button>
-  </div>
-  <section
-    v-if="!connected"
-    class="mb-5 rounded-xl border border-slate-200/80 bg-white p-7 sm:p-10">
-    <div class="mx-auto max-w-[470px] text-center">
-      <span
-        class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#edf4ee] text-[#54735c]"
-        ><Landmark :size="22"
-      /></span>
-      <h2 class="mt-5 text-[18px] font-semibold tracking-[-.4px]">
-        Koppel je zakelijke rekening
-      </h2>
-      <p
-        class="mx-auto mt-2 max-w-[390px] text-xs leading-relaxed text-slate-500">
-        Zie je transacties op één plek en houd grip op je cashflow. In
-        deze preview is de koppeling een demo.
-      </p>
-      <button
-        class="primary-button mt-5 inline-flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-semibold text-(--color-surface)"
-        @click="connectBank">
-        <Landmark :size="15" /> Probeer demo-koppeling
-      </button>
-      <p class="mt-4 text-xs text-slate-400">
-        Geen echte bankgegevens worden opgehaald of opgeslagen.
-      </p>
-    </div>
-  </section>
-  <section
-    v-else
-    class="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#dfe8df] bg-[#f1f6f1] px-5 py-4">
-    <div class="flex items-center gap-3">
-      <span
-        class="flex h-9 w-9 items-center justify-center rounded-full bg-white text-[#4c7656]"
-        ><CheckCheck :size="17"
-      /></span>
+  <div class="flex h-[calc(100dvh-5.25rem)] min-h-0 flex-col">
+    <header
+      class="mb-2 flex shrink-0 flex-wrap items-end justify-between gap-4">
       <div>
-        <h2 class="text-xs font-semibold">
-          Zakelijke rekening gekoppeld
-          <span
-            class="ml-1.5 inline-flex h-1.5 w-1.5 rounded-full bg-[#5b9466]"></span>
-        </h2>
-        <p class="mt-1 text-xs text-slate-500">
-          Demo rekening •••• 4821 · laatst bijgewerkt zojuist
+        <h1 class="text-2xl font-semibold tracking-[-1.1px]">Bank</h1>
+        <p class="mt-1 text-xs text-slate-100">
+          Je zakelijke rekening en transacties.
         </p>
       </div>
-    </div>
-    <button
-      class="text-xs font-semibold text-slate-500"
-      @click="
-        connected = false;
-        notify('Demo-bankrekening ontkoppeld.');
-      ">
-      Ontkoppelen
-    </button>
-  </section>
-  <div class="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
-    <div
-      class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-      <p class="text-xs text-slate-500">Banksaldo</p>
-      <p class="mt-3 text-[22px] font-semibold">
-        {{ connected ? "€ 8.420,60" : "—" }}
-      </p>
-    </div>
-    <div
-      class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-      <p class="text-xs text-slate-500">Inkomsten deze maand</p>
-      <p class="mt-3 text-[22px] font-semibold">
-        {{ connected ? "€ 6.240,00" : "—" }}
-      </p>
-    </div>
-    <div
-      class="stat-card rounded-xl border border-slate-200/80 bg-white p-5">
-      <p class="text-xs text-slate-500">Uitgaven deze maand</p>
-      <p class="mt-3 text-[22px] font-semibold">
-        {{ connected ? "€ 1.284,30" : "—" }}
-      </p>
-    </div>
-  </div>
-  <section
-    class="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-    <div
-      class="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-      <div>
-        <h2 class="text-[13px] font-semibold">Transacties</h2>
-        <p class="mt-1 text-xs text-slate-400">
-          {{
-            connected
-              ? "Voorbeeldtransacties"
-              : "Koppel je rekening om transacties te bekijken"
-          }}
-        </p>
+      <div class="flex flex-wrap items-center gap-2">
+        <label
+          class="primary-button text-(--color-surface) border-(--color-border) flex h-10 cursor-pointer items-center gap-2 rounded-lg border px-4 text-xs font-semibold">
+          <input
+            class="sr-only"
+            type="file"
+            accept=".xml,application/xml,text/xml"
+            @change="handleBankXmlFile" />
+          <ArrowDownLeft :size="15" />
+          Importeer XML
+        </label>
+        <button
+          v-if="connected"
+          type="button"
+          class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) flex h-10 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
+          :disabled="syncing"
+          @click="syncBank">
+          <ArrowDownLeft :size="15" />
+          {{ syncing ? "Bijwerken…" : "Synchroniseren" }}
+        </button>
+      </div>
+    </header>
+
+    <section
+      class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) mb-3 flex shrink-0 flex-wrap items-center justify-between gap-4 rounded-xl border px-5 py-4">
+      <div class="flex items-center gap-3">
+        <span
+          class="bg-(--color-input-bg) text-(--color-primary) flex h-10 w-10 items-center justify-center rounded-lg">
+          <CheckCheck v-if="connected" :size="18" />
+          <Landmark v-else :size="18" />
+        </span>
+        <div>
+          <h2 class="text-sm font-semibold">
+            {{ connected ? "Zakelijke rekening gekoppeld" : "Geen bankrekening gekoppeld" }}
+          </h2>
+          <p class="mt-1 text-xs text-slate-600">
+            {{
+              connected
+                ? "Demo rekening •••• 4821 · laatst bijgewerkt zojuist"
+                : "Importeer een CAMT.053-afschrift of probeer de demo-koppeling."
+            }}
+          </p>
+        </div>
       </div>
       <button
-        class="text-xs font-semibold text-[#507258]"
+        v-if="connected"
+        type="button"
+        class="text-xs font-semibold text-slate-600 hover:text-(--color-primary)"
         @click="
-          notify(
-            'Transacties koppelen automatisch aan je administratie in een volgende versie.',
-          )
+          connected = false;
+          notify('Demo-bankrekening ontkoppeld.');
         ">
-        Regels beheren
+        Ontkoppelen
       </button>
+      <button
+        v-else
+        type="button"
+        class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold"
+        @click="connectBank">
+        <Landmark :size="14" /> Probeer demo-koppeling
+      </button>
+    </section>
+
+    <div class="mb-3 grid shrink-0 grid-cols-1 gap-3 sm:grid-cols-3">
+      <article
+        class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) rounded-xl border p-4 sm:p-5">
+        <p class="text-xs text-slate-600">Banksaldo</p>
+        <p class="mt-2 text-xl font-semibold">
+          {{ connected ? "€ 8.420,60" : "—" }}
+        </p>
+      </article>
+      <article
+        class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) rounded-xl border p-4 sm:p-5">
+        <p class="text-xs text-slate-600">Inkomsten deze maand</p>
+        <p class="mt-2 text-xl font-semibold">
+          {{ connected ? "€ 6.240,00" : "—" }}
+        </p>
+      </article>
+      <article
+        class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) rounded-xl border p-4 sm:p-5">
+        <p class="text-xs text-slate-600">Uitgaven deze maand</p>
+        <p class="mt-2 text-xl font-semibold">
+          {{ connected ? "€ 1.284,30" : "—" }}
+        </p>
+      </article>
     </div>
-    <div v-if="connected" class="divide-y divide-slate-100 px-5">
+
+    <section
+      class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
       <div
-        v-for="transaction in transactions"
-        :key="`${transaction.title}-${transaction.detail}`"
-        class="flex items-center gap-3 py-3">
-        <span
-          class="transaction-avatar"
-          :class="`avatar-${transaction.color}`"
-          >{{ transaction.icon }}</span
-        >
-        <span class="min-w-0 flex-1"
-          ><span class="block text-xs font-medium">{{
-            transaction.title
-          }}</span
-          ><span class="mt-0.5 block text-xs text-slate-400">{{
-            transaction.detail
-          }}</span></span
-        >
-        <span
-          class="text-xs font-semibold"
-          :class="
-            transaction.amount > 0 ? 'text-[#4d7457]' : 'text-slate-700'
-          "
-          >{{
-            transaction.amount
-              ? `${transaction.amount > 0 ? "+" : "−"}${money(Math.abs(transaction.amount))}`
-              : "—"
-          }}</span
-        >
+        class="border-(--color-border) flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-5 py-3">
+        <div class="flex items-center gap-2">
+          <h2 class="text-base font-semibold">Geïmporteerde bankregels</h2>
+          <span class="bg-(--color-input-bg) rounded-full px-2 py-0.5 text-xs text-slate-600">
+            {{ bankImportEntries.length }}
+          </span>
+        </div>
+        <p class="text-xs text-slate-600">
+          De bankrekening wordt automatisch gekoppeld; kies per regel alleen de tegenrekening.
+        </p>
       </div>
-    </div>
-    <div
-      v-else
-      class="px-5 py-12 text-center text-xs text-slate-400">
-      Nog geen bankrekening gekoppeld.
-    </div>
-  </section>
-  <p class="mt-4 flex items-center gap-1.5 text-xs text-slate-400">
-    <CircleHelp :size="13" /> Een echte bankkoppeling vereist een
-    PSD2-provider en aanvullende configuratie.
-  </p>
+      <div
+        v-if="bankImportLoadError"
+        class="m-4 rounded-lg border border-[#e9c9b8] bg-[#fbf1e9] px-4 py-3 text-xs text-[#8f5738]">
+        Bankregels konden niet worden geladen: {{ bankImportLoadError }}
+        Controleer of migraties 009, 010 en 011 zijn uitgevoerd.
+      </div>
+      <div
+        v-else-if="bankImportLoading"
+        class="flex min-h-0 flex-1 items-center justify-center px-5 py-12 text-sm text-slate-600">
+        Bankregels laden…
+      </div>
+      <div
+        v-else-if="bankImportEntries.length"
+        class="min-h-0 flex-1 divide-y divide-(--color-border) overflow-y-auto">
+        <div
+          v-for="transaction in bankImportEntries"
+          :key="transaction.id"
+          class="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-3.5">
+          <div class="min-w-0 flex-1 basis-60">
+            <p class="truncate text-sm font-medium">
+              {{ transaction.tegenpartij }}
+            </p>
+            <p class="mt-0.5 truncate text-xs text-slate-600">
+              {{ shortDate(transaction.boekdatum.slice(0, 10)) }}
+              · {{ transaction.omschrijving }}
+            </p>
+            <p
+              v-if="transaction.tegenpartij_externe_naam"
+              class="mt-0.5 truncate text-[11px] text-[#54735c]">
+              Gekoppeld aan {{ transaction.tegenpartij_externe_naam }}
+            </p>
+            <p class="mt-0.5 truncate text-[11px] text-slate-500">
+              {{ transaction.rekening_iban }}
+              <span v-if="transaction.tegenpartij_rekeningnummer">
+                · Tegenpartij IBAN {{ transaction.tegenpartij_rekeningnummer }}
+              </span>
+              · {{ transaction.bank_referentie }}
+            </p>
+            <p
+              v-if="transaction.boekcode"
+              class="mt-0.5 text-[11px] font-medium text-slate-600">
+              {{ transaction.boekcode }} · volgnummer {{ transaction.regelnummer }}
+            </p>
+          </div>
+          <span
+            class="shrink-0 text-sm font-semibold"
+            :class="
+              Number(transaction.bedrag) > 0
+                ? 'text-[#4d7457]'
+                : 'text-(--color-primary)'
+            ">
+            {{
+              `${Number(transaction.bedrag) > 0 ? "+" : "−"}${money(Math.abs(Number(transaction.bedrag)))}`
+            }}
+          </span>
+          <span
+            class="rounded-full px-2.5 py-1 text-[11px] font-medium"
+            :class="
+              transaction.status === 'geboekt'
+                ? 'bg-[#edf5ee] text-[#477352]'
+                : 'bg-[#f8f1e7] text-[#927141]'
+            ">
+            {{ transaction.status === "geboekt" ? "Geboekt" : "Nog te boeken" }}
+          </span>
+          <div
+            v-if="transaction.status === 'nieuw'"
+            class="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+            <button
+              type="button"
+              class="primary-button text-(--color-surface) flex h-9 items-center rounded-lg px-3 text-xs font-semibold"
+              @click="bookBankTransaction(transaction)">
+              Journaalpost maken
+            </button>
+          </div>
+          <span
+            v-else
+            class="w-full text-right text-xs text-slate-600 sm:w-auto">
+            Journaalpost #{{ transaction.journaalpost_id }}
+          </span>
+        </div>
+      </div>
+      <div
+        v-else
+        class="flex min-h-0 flex-1 flex-col items-center justify-center px-5 py-12 text-center">
+        <span
+          class="bg-(--color-input-bg) text-(--color-primary) flex h-11 w-11 items-center justify-center rounded-full">
+          <Landmark :size="19" />
+        </span>
+        <p class="mt-3 text-sm font-medium">Nog geen bankregels geïmporteerd</p>
+        <p class="mt-1 text-xs text-slate-600">
+          Importeer een CAMT.053-bankafschrift om transacties te bekijken.
+        </p>
+      </div>
+    </section>
+
+    <p class="mt-2 flex shrink-0 items-center gap-1.5 text-xs text-slate-100">
+      <CircleHelp :size="13" />
+      Een echte bankkoppeling vereist een PSD2-provider en aanvullende configuratie.
+    </p>
+    <FooterInfo
+      footer-title="Bank"
+      :footer-text-items="[]"
+      :footer-right-text="`${bankImportEntries.length} bankregels`" />
+  </div>
 </template>

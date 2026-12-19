@@ -12,8 +12,8 @@ try {
     for (const account of dutchLedgerAccounts) {
       await connection.execute(
         `INSERT INTO grootboekrekeningen
-         (rekeningcode, naam, categorie, normale_zijde, groep, externe_verplicht, actief)
-         VALUES (?, ?, ?, ?, ?, ?, 1)`,
+         (rekeningcode, naam, categorie, normale_zijde, groep, externe_verplicht, reknr, actief)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
         account,
       );
     }

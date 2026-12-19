@@ -13,17 +13,39 @@
   font-weight: 400;
   --color-primary: var(--color-slate-900);
   --color-primary-hover: var(--color-emerald-400);
-  --color-secondary: var(--color-teal-600);
+  --color-secondary: var(--color-emerald-700);
   --color-background: var(--color-emerald-800);
-  --color-surface: var(--color-teal-100);
+  --color-surface: var(--color-teal-50);
   --color-border: var(--color-teal-100);
+  --color-table-border: var(--color-slate-800);
   --color-hover: var(--color-teal-400);
   --color-table-background: var(--color-gray-300);
-  
-  
+  --color-table-header: var(--color-gray-400);
+  --color-placeholder: var(--color-gray-400);
+  --color-input-bg: var(--color-slate-200);
+  --color-backdrop: var(--color-background);
+  --color-icon: var(--color-teal-800);
+  --color-icon-bg: var(--color-teal-200);
 }
 
 h1, h2 {
   color: white;
+}
+
+.form-input {
+  width: 100%;
+  min-width:0;
+  color: var(--color-primary);
+  box-sizing: border-box;
+  background: var(--color-input-bg);
+  font-size: 16px;
+  padding: 0 8px;
+  border: 2px solid var(--color-primary);
+  border-radius: 7px;
+}
+
+::selection {
+  color: var(--color-surface);
+  background-color: var(--color-background);
 }
 

@@ -170,14 +170,14 @@ const {
           <span class="font-normal text-slate-400">netto</span></span
         >
       </div>
-      <div class="chart-wrap relative h-[190px]">
+      <div class="chart-wrap h-47.5 relative">
         <div
           class="chart-grid absolute inset-0 flex flex-col justify-between pb-6">
           <span>€ 8k</span><span>€ 6k</span><span>€ 4k</span
           ><span>€ 2k</span><span>€ 0</span>
         </div>
         <svg
-          class="chart-svg absolute inset-y-0 right-0 h-[164px] w-[calc(100%-42px)] overflow-visible"
+          class="chart-svg h-41 absolute inset-y-0 right-0 w-[calc(100%-42px)] overflow-visible"
           viewBox="0 0 640 164"
           preserveAspectRatio="none"
           aria-label="Grafiek inkomsten en uitgaven">
