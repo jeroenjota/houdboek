@@ -50,6 +50,7 @@ watch(() => props.open, async (open) => {
   due.setDate(due.getDate() + 14);
   form.value = {
     number: "",
+    bookCode: "",
     supplierId: "",
     date: localDate(today),
     dueDate: localDate(due),
@@ -64,6 +65,7 @@ watch(() => props.open, async (open) => {
       if (version !== loadVersion) return;
       form.value = {
         number: invoice.factuurnummer,
+        bookCode: invoice.boekcode ?? "",
         supplierId: invoice.leverancier_id,
         date: invoice.factuurdatum.slice(0, 10),
         dueDate: invoice.vervaldatum.slice(0, 10),
@@ -91,6 +93,7 @@ async function save() {
   try {
     await addPurchaseInvoice({
       factuurnummer: form.value.number.trim(),
+      boekcode: form.value.bookCode.trim() || null,
       leverancier_id: Number(form.value.supplierId),
       factuurdatum: form.value.date,
       vervaldatum: form.value.dueDate,
@@ -129,6 +132,9 @@ async function save() {
           </label>
           <label class="form-label">Factuurnummer leverancier
             <input v-model.trim="form.number" class="form-input" maxlength="100" :readonly="!!invoice" required />
+          </label>
+          <label class="form-label">Boekcode
+            <input v-model.trim="form.bookCode" class="form-input" maxlength="3" placeholder="Bijv. D01" />
           </label>
           <label class="form-label">Factuurdatum
             <input v-model="form.date" class="form-input" type="date" required />

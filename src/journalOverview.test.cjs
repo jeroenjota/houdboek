@@ -22,6 +22,23 @@ test("combineert debet en credit zonder de afzonderlijke regels te verliezen", a
   assert.equal(second.number, "B");
 });
 
+test("toont het factuurtotaal in de samenvatting en behoudt journaaltotalen in de details", async () => {
+  const { groupJournalRows } = await helper;
+  const [group] = groupJournalRows([
+    { number: "VF-1", debit: 300, invoiceSummaryAmount: 300 },
+    { number: "VF-1", debit: 100, invoiceSummaryAmount: 300 },
+    { number: "VF-1", credit: 400, invoiceSummaryAmount: 300 },
+  ]);
+  assert.deepEqual([group.debit, group.credit], [300, 300]);
+  assert.deepEqual(
+    [
+      group.lines.reduce((sum, line) => sum + Number(line.debit || 0), 0),
+      group.lines.reduce((sum, line) => sum + Number(line.credit || 0), 0),
+    ],
+    [400, 400],
+  );
+});
+
 test("splitsingen en geselecteerde automatische btw blijven als details beschikbaar", async () => {
   const { groupJournalRows } = await helper;
   const [group] = groupJournalRows([

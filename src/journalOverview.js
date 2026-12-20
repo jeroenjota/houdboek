@@ -20,6 +20,12 @@ export function groupJournalRows(rows) {
       .filter((rate) => rate === "Gemengd" || (rate != null && (relevant.length || Number(rate) > 0)))
       .map((rate) => rate === "Gemengd" ? rate : Number(rate)));
     const first = lines[0];
+    const hasInvoiceSummaryAmount = first.invoiceSummaryAmount !== null &&
+      first.invoiceSummaryAmount !== undefined &&
+      Number.isFinite(Number(first.invoiceSummaryAmount));
+    const invoiceSummaryAmount = hasInvoiceSummaryAmount
+      ? Math.abs(Number(first.invoiceSummaryAmount))
+      : null;
     return {
       ...first,
       description: first.entryDescription || first.description,
@@ -27,8 +33,8 @@ export function groupJournalRows(rows) {
       debitLines,
       creditLines,
       externalLines,
-      debit: total(debitLines, "debit"),
-      credit: total(creditLines, "credit"),
+      debit: invoiceSummaryAmount ?? total(debitLines, "debit"),
+      credit: invoiceSummaryAmount ?? total(creditLines, "credit"),
       vatRate: rates.has("Gemengd") || rates.size > 1 ? "Gemengd" : [...rates][0] ?? 0,
       vatAmount: total(visible, "vatAmount"),
       hasDetails: debitLines.length > 1 || creditLines.length > 1 ||

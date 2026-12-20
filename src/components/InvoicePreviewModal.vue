@@ -88,7 +88,10 @@ onUnmounted(() => document.body.classList.remove("invoice-print-open"));
                 <div v-if="companyDetails.kvk_nummer">KvK nr: {{ companyDetails.kvk_nummer }}</div>
               </div>
             </header>
-            <h1 class="invoice-title">FACTUUR</h1>
+            <h1 class="invoice-title">{{ invoice.isPlatformBooking ? "INTERNE PLATFORMBOEKING" : "FACTUUR" }}</h1>
+            <p v-if="invoice.isPlatformBooking" class="invoice-reconstruction">
+              Intern overzicht voor de administratie; niet verzenden als factuur. De omzet-btw over de reisbureaumarge wordt apart geboekt na aftrek van commissie en tourkosten.
+            </p>
             <p v-if="invoice.isReconstructed" class="invoice-reconstruction">
               Reconstructie uit boekingen — geen originele factuur. De datum is de boekdatum.
               <template v-if="!taxSummary"> De btw-specificatie is niet bekend.</template>
@@ -148,7 +151,10 @@ onUnmounted(() => document.body.classList.remove("invoice-print-open"));
               <div class="invoice-grand-total"><span>TOTAAL</span><span></span><span>{{ knownMoney(invoice.amount) }}</span></div>
             </div>
             <footer class="invoice-footer">
-              <template v-if="invoice.isReconstructed">
+              <template v-if="invoice.isPlatformBooking">
+                Interne afrekening voor de platformboeking. Niet verzenden.
+              </template>
+              <template v-else-if="invoice.isReconstructed">
                 Dit overzicht is ter controle en vervangt de oorspronkelijke factuur niet.
               </template>
               <template v-else-if="isPaid">

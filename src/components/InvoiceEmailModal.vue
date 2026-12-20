@@ -7,6 +7,7 @@ const {
   money,
   sendInvoice,
   emailRecipient,
+  emailSending,
   companyDetails,
 } = inject("bookkeeping");
 </script>
@@ -41,6 +42,7 @@ const {
           type="button"
           class="text-slate-100"
           aria-label="Sluiten"
+          :disabled="emailSending"
           @click="emailInvoice = null">
           <X :size="17" />
         </button>
@@ -51,6 +53,7 @@ const {
             v-model="emailRecipient"
             required
             type="email"
+            :disabled="emailSending"
             class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
             placeholder="klant@bedrijf.nl"
         /></label>
@@ -64,21 +67,24 @@ const {
             {{ companyDetails.bedrijfsnaam || "Bedrijfsnaam" }}
           </p>
           <p class="mt-1 text-xs leading-relaxed">
-            In deze demo wordt geen e-mail verstuurd. De factuur krijgt na
-            bevestigen de status ‘Verzonden’.
+            In deze demo wordt geen e-mail verstuurd. Na bevestigen krijgt de
+            factuur de status ‘Openstaand’.
           </p>
         </div>
         <div class="border-(--color-border) flex justify-end gap-2 border-t pt-4">
           <button
             type="button"
             class="text-(--color-surface) border-(--color-border) hover:bg-(--color-hover) h-9 rounded-lg border px-3.5 text-xs font-medium"
+            :disabled="emailSending"
             @click="emailInvoice = null">
             Annuleren
           </button>
           <button
             type="submit"
-            class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold">
-            <Mail :size="14" /> Bevestig demo
+            class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold"
+            :disabled="emailSending">
+            <Mail :size="14" />
+            {{ emailSending ? "Opslaan..." : "Bevestig en zet openstaand" }}
           </button>
         </div>
       </form>

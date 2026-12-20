@@ -204,13 +204,13 @@ const sortedLedgerRows = computed(() => {
         class="min-h-0 flex-1 px-0"
         table-class="transaction-table min-w-[1280px] bg-(--color-table-background)">
         <colgroup>
-          <col class="w-[7%]" />
-          <col class="w-[5%]" />
+          <col class="w-[8%]" />
+          <col class="w-[4%]" />
           <col class="w-[3%]" />
-          <col class="w-[38%]" />
-          <col class="w-[4%]" />
+          <col class="w-[30%]" />
+          <col class="w-[6%]" />
           <col class="w-[5%]" />
-          <col class="w-[4%]" />
+          <col class="w-[6%]" />
           <col class="w-[5%]" />
           <col class="w-[6%]" />
           <col class="w-[6%]" />
@@ -383,7 +383,7 @@ const sortedLedgerRows = computed(() => {
                     class="table-action"
                     :aria-label="`Bankregel van boeking ${group.number} openen`"
                     title="Bankregel openen"
-                    @click="navigateToBankTransaction(group.bankTransactionId)">
+                    @click="navigateToBankTransaction(group.bankTransactionId, group.lines[0]?.key)">
                     <Pencil :size="13" />
                   </button>
                   <button
@@ -391,7 +391,7 @@ const sortedLedgerRows = computed(() => {
                     class="table-action"
                     :aria-label="`Factuur van boeking ${group.number} openen`"
                     title="Factuur openen"
-                    @click="navigateToInvoice(group.reconstructedInvoiceNumber || group.invoiceNumber || group.purchaseInvoiceNumber, group.purchaseInvoiceNumber ? 'inkoop' : 'verkoop', group.purchaseInvoiceId)">
+                    @click="navigateToInvoice(group.reconstructedInvoiceNumber || group.invoiceNumber || group.purchaseInvoiceNumber, group.purchaseInvoiceNumber ? 'inkoop' : 'verkoop', group.purchaseInvoiceId, group.lines[0]?.key)">
                     <Pencil :size="13" />
                   </button>
                   <button

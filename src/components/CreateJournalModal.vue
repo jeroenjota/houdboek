@@ -65,7 +65,9 @@ const {
           </button>
         </div>
         <form class="space-y-5" @submit.prevent="addJournalEntry">
-          <div class="grid grid-cols-1 gap-4 sm:grid-cols-5">
+          <div
+            class="grid grid-cols-1 gap-4"
+            :class="activeBankImportId === null ? 'sm:grid-cols-6' : 'sm:grid-cols-5'">
             <label class="form-label"
               >Datum<input
                 v-model="journalForm.date"
@@ -80,6 +82,14 @@ const {
                 required
                 class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
                 placeholder="Bijv. BK-2026-006"
+            /></label>
+            <label v-if="activeBankImportId === null" class="form-label"
+              >Boekcode<input
+                v-model="journalForm.bookCode"
+                maxlength="20"
+                :readonly="editingBankImportId !== null"
+                class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
+                placeholder="Bijv. D17"
             /></label>
             <label class="form-label"
               >Referentie<input

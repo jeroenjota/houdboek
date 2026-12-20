@@ -7,6 +7,7 @@
 - Start the web app and API together with `npm run dev`; this runs Vite on `5173` and the Express API on `3001`.
 - Start only the Vite app with `npm run dev:web`; start only the API with `npm run dev:api`.
 - Seed or verify the MariaDB ledger accounts with `npm run db:seed`.
+- Preview Jota2026 non-bank journal imports with `npm run db:import-jota`; pass `-- --apply` only after reviewing the dry-run. Matching invoice lines and groups containing `BANK` are excluded; linked invoice postings receive their source D-code. The single D?? row in this export is treated as D17; bank transactions are not changed.
 - Create a production build with `npm run build`.
 - Preview the built app with `npm run preview`.
 - There is currently no test runner, lint script, or type-check script in `package.json`; do not invent a test command. A focused verification is `npm run build`, since package scripts do not expose a single-test option.
@@ -20,6 +21,8 @@
 - MariaDB tables and columns used by the API are Dutch: `grootboekrekeningen`, `externen`, `facturen`, `factuurregels`, `journaalposten`, and `journaalregels`.
 - For an existing database, run `server/migrations/001_nederlandse_tabel_en_kolomnamen.sql` once after backing it up; it assumes the table `externen` has already been renamed.
 - Run `server/migrations/020_grootboek_standaard_btw.sql` on existing databases before using ledger-account VAT defaults. The nullable default is only a suggestion for new invoice lines; it does not change existing postings or override a selected product's VAT rate.
+- Run `server/migrations/021_factuurregels_negatieve_bedragen.sql` on existing databases to allow negative sales-invoice line amounts.
+- Run `server/migrations/022_reisbureau_platformboekingen.sql` after migration 021 to enable internal platform-tour bookings and commission defaults. Each booking creates its internal DEBI/TOUR invoice, tour-cost postings, and margin revenue/VAT posting in one transaction; costs can be paid by creditor, cash, or an imported bank transaction. Deleting an unpaid, unallocated platform booking removes all its postings atomically and preserves any linked imported bank rows by resetting them to new.
 - `src/App.vue` is the application shell and the main state/business-logic module. It owns modals, invoices, third parties, bank state, journal entries, and derived totals.
 - `src/router/index.js` defines Dutch URL paths and maps them to the feature views. `App.vue` renders the matched route with `<RouterView />`; route metadata supplies the active Dutch page label.
 - To add or change a page link, add the route and update the `navigate` label-to-path map in `src/App.vue`. Use `navigate(...)` from the `"bookkeeping"` provider instead of mutating `activePage`.

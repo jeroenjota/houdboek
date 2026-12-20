@@ -3,6 +3,7 @@ import { computed, inject, onMounted, ref } from "vue";
 import DataTable from "../components/DataTable.vue";
 import FooterInfo from "../components/FooterInfo.vue";
 import CreatePurchaseInvoiceModal from "../components/CreatePurchaseInvoiceModal.vue";
+import CreatePlatformTourBookingModal from "../components/CreatePlatformTourBookingModal.vue";
 import InvoicePreviewModal from "../components/InvoicePreviewModal.vue";
 import { invoiceDueDate } from "../invoiceDueDate.mjs";
 import {
@@ -46,6 +47,7 @@ const {
 
 const invoiceType = ref("verkoop");
 const showPurchaseModal = ref(false);
+const showPlatformTourBookingModal = ref(false);
 const editingPurchaseInvoice = ref(null);
 const reconstructedInvoice = ref(null);
 const reconstructedForm = ref(null);
@@ -204,6 +206,14 @@ const openInvoiceCount = computed(
           <Filter :size="13" /> Filter
         </button>
         <button
+          v-if="invoiceType === 'verkoop'"
+          type="button"
+          class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) hover:bg-(--color-hover) flex h-10 items-center gap-2 rounded-lg border px-3 text-xs font-semibold"
+          @click="showPlatformTourBookingModal = true">
+          <Plus :size="15" />
+          Platformtourboeking
+        </button>
+        <button
           type="button"
           class="primary-button text-(--color-surface) border-(--color-border) flex h-10 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
           :disabled="invoiceType === 'inkoop' && !!purchaseInvoicesLoadError"
@@ -263,10 +273,6 @@ const openInvoiceCount = computed(
               </td>
               <td>
                 <span class="flex items-center gap-2"
-                  ><i
-                    class="avatar avatar-sm"
-                    :class="`avatar-${invoice.color}`"
-                    >{{ invoice.initials }}</i
                   >{{ invoice.customer }}</span
                 >
               </td>
@@ -303,18 +309,20 @@ const openInvoiceCount = computed(
                     <Pencil :size="13" />
                   </button>
                   <button
-                    v-else-if="invoice.lines?.length"
+                    v-else-if="invoice.lines?.length && !invoice.isPlatformBooking"
                     class="table-action"
+                    :disabled="invoice.status === 'Betaald'"
                     :aria-label="`Factuur ${invoice.number} aanpassen`"
-                    title="Factuur financieel aanpassen"
+                    :title="invoice.status === 'Betaald' ? 'Ontkoppel eerst de betaling op de Bankpagina' : 'Factuur financieel aanpassen'"
                     @click="editInvoice(invoice.number)">
                     <Pencil :size="13" />
                   </button>
                   <button
                     v-if="!invoice.isReconstructed"
                     class="table-action text-[#a46e48]"
+                    :disabled="invoice.status === 'Betaald'"
                     :aria-label="`Factuur ${invoice.number} verwijderen`"
-                    title="Factuur verwijderen"
+                    :title="invoice.status === 'Betaald' ? 'Ontkoppel eerst de betaling op de Bankpagina' : 'Factuur verwijderen'"
                     @click="removeInvoice(invoice.number)">
                     <Trash2 :size="14" />
                   </button>
@@ -324,7 +332,7 @@ const openInvoiceCount = computed(
                     @click="notify(`${invoice.number} is betaald.`)">
                     <Check :size="14" /></button
                   ><button
-                    v-else
+                    v-else-if="!invoice.isPlatformBooking"
                     class="table-action"
                     title="Mail factuur (demo)"
                     @click="openEmail(invoice)">
@@ -389,7 +397,7 @@ const openInvoiceCount = computed(
           v-if="purchaseInvoicesLoadError"
           class="m-4 rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs text-[#a46e48]">
           Inkoopfacturen konden niet worden geladen:
-          {{ purchaseInvoicesLoadError }}. Controleer of migratie 012 is
+          {{ purchaseInvoicesLoadError }}. Controleer of migraties 012 en 023 zijn
           uitgevoerd en ververs de pagina.
         </p>
         <DataTable
@@ -418,18 +426,26 @@ const openInvoiceCount = computed(
               <td>{{ shortDate(invoice.vervaldatum.slice(0, 10)) }}</td>
               <td class="font-semibold">{{ money(invoice.totaal) }}</td>
               <td>
-                <span class="status-pill pill-openstaand">Openstaand</span>
+                <span
+                  class="status-pill"
+                  :class="invoice.betaaldatum ? 'pill-betaald' : 'pill-openstaand'">
+                  {{ invoice.betaaldatum ? "Betaald" : "Openstaand" }}
+                </span>
               </td>
               <td class="text-right">
                 <button
                   class="table-action"
+                  :disabled="!!invoice.betaaldatum"
                   :aria-label="`Inkoopfactuur ${invoice.factuurnummer} aanpassen`"
+                  :title="invoice.betaaldatum ? 'Ontkoppel eerst de betaling op de Bankpagina' : 'Inkoopfactuur aanpassen'"
                   @click="editPurchaseInvoice(invoice)">
                   <Pencil :size="13" />
                 </button>
                 <button
                   class="table-action text-[#a46e48]"
+                  :disabled="!!invoice.betaaldatum"
                   :aria-label="`Inkoopfactuur ${invoice.factuurnummer} verwijderen`"
+                  :title="invoice.betaaldatum ? 'Ontkoppel eerst de betaling op de Bankpagina' : 'Inkoopfactuur verwijderen'"
                   @click="removePurchaseInvoice(invoice)">
                   <Trash2 :size="14" />
                 </button>
@@ -444,7 +460,7 @@ const openInvoiceCount = computed(
         </DataTable>
       </section>
       <p class="mt-2 text-xs text-slate-100">
-        Betalingen worden nog niet aan inkoopfacturen gekoppeld.
+        Mogelijke bankbetalingen kun je op de Bankpagina controleren en bevestigen.
       </p>
       <FooterInfo
         footer-title="Inkoopfacturen"
@@ -455,6 +471,9 @@ const openInvoiceCount = computed(
       :open="showPurchaseModal"
       :invoice="editingPurchaseInvoice"
       @close="showPurchaseModal = false" />
+    <CreatePlatformTourBookingModal
+      :open="showPlatformTourBookingModal"
+      @close="showPlatformTourBookingModal = false" />
     <InvoicePreviewModal v-if="invoicePreview" :invoice="invoicePreview" @close="invoicePreview = null" />
     <div
       v-if="reconstructedInvoice"

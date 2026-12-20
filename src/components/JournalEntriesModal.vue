@@ -21,9 +21,32 @@ const {
 } = inject("bookkeeping");
 const closeButton = ref(null);
 
+const openingBalanceCents = computed(() => {
+  if (props.account) {
+    const cents = Math.round(Number(props.account.beginningBalance ?? 0) * 100);
+    if (!Number.isSafeInteger(cents)) return undefined;
+    return cents * (props.account.normalSide === "debit" ? 1 : -1);
+  }
+  if (!props.external) return 0;
+
+  let cents = 0;
+  for (const item of externeBeginstanden.value) {
+    if (String(item.externe_id) !== String(props.external.id)) continue;
+    const account = ledgerAccounts.find(
+      (candidate) => String(candidate.id) === String(item.grootboekrekening_id),
+    );
+    if (!account) return undefined;
+    const openingCents = Math.round(Number(item.bedrag) * 100);
+    if (!Number.isSafeInteger(openingCents)) return undefined;
+    cents += openingCents * (account.normalSide === "debit" ? 1 : -1);
+    if (!Number.isSafeInteger(cents)) return undefined;
+  }
+  return cents;
+});
+
 const entries = computed(() => {
   if (!props.account && !props.external) return [];
-  return ledgerEntries.value.flatMap((entry) =>
+  const matchedEntries = ledgerEntries.value.flatMap((entry) =>
     entry.lines.flatMap((line, index) => {
       const matches = props.account
         ? line.account === props.account.code
@@ -44,6 +67,23 @@ const entries = computed(() => {
       }];
     }),
   ).sort(compareJournalPositions);
+  let runningCents = openingBalanceCents.value;
+  return matchedEntries.map((entry) => {
+    if (runningCents !== undefined) {
+      const debitCents = Math.round(Number(entry.debit || 0) * 100);
+      const creditCents = Math.round(Number(entry.credit || 0) * 100);
+      const nextBalance = runningCents + debitCents - creditCents;
+      runningCents = Number.isSafeInteger(debitCents) &&
+        Number.isSafeInteger(creditCents) &&
+        Number.isSafeInteger(nextBalance)
+        ? nextBalance
+        : undefined;
+    }
+    return {
+      ...entry,
+      runningBalance: runningCents === undefined ? undefined : runningCents / 100,
+    };
+  });
 });
 const entryTotals = computed(() => {
   const cents = entries.value.reduce(
@@ -118,6 +158,7 @@ watch(() => props.account || props.external, async (selection) => {
             <th>{{ account ? "Externe" : "Rekening" }}</th>
             <th class="text-right">Debet</th>
             <th class="text-right">Credit</th>
+            <th class="text-right">Lopend</th>
           </tr>
         </thead>
         <tbody>
@@ -142,9 +183,10 @@ watch(() => props.account || props.external, async (selection) => {
             <td>{{ account ? entry.externalName || "—" : entry.accountLabel }}</td>
             <td class="text-right">{{ entry.debit ? money(entry.debit) : "—" }}</td>
             <td class="text-right">{{ entry.credit ? money(entry.credit) : "—" }}</td>
+            <td class="text-right">{{ entry.runningBalance === undefined ? "—" : money(entry.runningBalance) }}</td>
           </tr>
           <tr v-if="!entries.length">
-            <td colspan="8" class="py-6 text-center">Geen boekingen gevonden.</td>
+            <td colspan="9" class="py-6 text-center">Geen boekingen gevonden.</td>
           </tr>
         </tbody>
       </DataTable>

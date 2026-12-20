@@ -2,6 +2,7 @@
 import { computed, onMounted, provide, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
+  ArrowLeft,
   ArrowRight,
   ArrowUpRight,
   Bell,
@@ -30,6 +31,7 @@ import CreateLedgerAccountModal from "./components/CreateLedgerAccountModal.vue"
 import InvoiceEmailModal from "./components/InvoiceEmailModal.vue";
 import ProductDienstModal from "./components/ProductDienstModal.vue";
 import { calculateSplitJournalVat } from "./journalVat.js";
+import { calculateInvoiceLineAmounts } from "./invoiceAmounts.mjs";
 import { nextInvoiceNumber as calculateNextInvoiceNumber } from "./invoiceNumber.mjs";
 import { invoiceDueDate } from "./invoiceDueDate.mjs";
 import { bankAccountForIban } from "./bankTotals.mjs";
@@ -37,8 +39,10 @@ import { applyLedgerVatDefault } from "./ledgerVatDefault.mjs";
 
 const route = useRoute();
 const router = useRouter();
+const transactionsReturnTarget = ref(null);
 const activePage = computed(() => route.meta.label ?? "Overzicht");
-const navigate = (label) => {
+const navigate = (label, preserveTransactionsReturn = false) => {
+  if (!preserveTransactionsReturn) transactionsReturnTarget.value = null;
   const paths = {
     Overzicht: "/overzicht",
     Facturen: "/facturen",
@@ -101,6 +105,7 @@ const editingBookNumber = ref("");
 const journalForm = ref({
   date: new Date().toISOString().slice(0, 10),
   bookNumber: "",
+  bookCode: "",
   description: "",
   reference: "",
   debitAccount: "",
@@ -117,6 +122,7 @@ const journalForm = ref({
 });
 const emailInvoice = ref(null);
 const emailRecipient = ref("");
+const emailSending = ref(false);
 const bankImportEntries = ref([]);
 const bankImportLoadError = ref("");
 const bankImportLoading = ref(true);
@@ -126,8 +132,18 @@ const activeBankLedgerAccountCode = ref("");
 const toast = ref("");
 const toastTimer = ref();
 const invoiceFormError = ref("");
+const invoiceStatusLabels = {
+  draft: "Concept",
+  sent: "Verzonden",
+  paid: "Betaald",
+  overdue: "Te laat",
+  cancelled: "Concept",
+  open: "Openstaand",
+  unknown: "Onbekend",
+};
 const invoiceForm = ref({
   number: "",
+  bookCode: "",
   customerId: "",
   email: "",
   date: new Date().toISOString().slice(0, 10),
@@ -140,12 +156,7 @@ const customers = computed(() =>
   ),
 );
 const invoiceLinesWithTax = computed(() =>
-  invoiceForm.value.lines.map((line) => {
-    const net = Math.round(Number(line.quantity || 0) * Number(line.amount || 0) * 100) / 100;
-    const vat =
-      Math.round(((net * Number(line.vatRate || 0)) / 100) * 100) / 100;
-    return { ...line, net, vat, gross: Math.round((net + vat) * 100) / 100 };
-  }),
+  invoiceForm.value.lines.map(calculateInvoiceLineAmounts),
 );
 const invoiceNetTotal = computed(() =>
   invoiceLinesWithTax.value.reduce((sum, line) => sum + line.net, 0),
@@ -176,6 +187,9 @@ const companyInitials = computed(() => {
 });
 
 const invoices = ref([]);
+const platformCommissionRates = ref({});
+const platformTourBookings = ref([]);
+const platformTourBookingLoadError = ref("");
 const purchaseInvoices = ref([]);
 const purchaseInvoicesLoadError = ref("");
 const purchaseInvoicesLoading = ref(true);
@@ -234,6 +248,8 @@ const money = (value) =>
   new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(
     value,
   );
+const roundMoney = (value) =>
+  Math.sign(value) * Math.round(Math.abs(value) * 100) / 100;
 const shortDate = (value) =>
   new Intl.DateTimeFormat("nl-NL", {
     day: "numeric",
@@ -253,7 +269,7 @@ function createInvoicePosting(invoice) {
     !lines.length ||
     !invoice.customerId ||
     !customerLedgerAccount.value ||
-    (vatAmount > 0 && !vatAccount.value)
+    (vatAmount !== 0 && !vatAccount.value)
   ) {
     return null;
   }
@@ -262,15 +278,15 @@ function createInvoicePosting(invoice) {
   const postingLines = [
     {
       account: customerLedgerAccount.value.code,
-      debit: Number(invoice.amount || 0),
-      credit: 0,
+      debit: Math.max(Number(invoice.amount || 0), 0),
+      credit: Math.max(-Number(invoice.amount || 0), 0),
       externalId: invoice.customerId,
       description: `Verkoopfactuur ${invoice.number}`,
     },
     ...lines.map((line) => ({
       account: line.account,
-      debit: 0,
-      credit: Number(line.netAmount || 0),
+      debit: Math.max(-Number(line.netAmount || 0), 0),
+      credit: Math.max(Number(line.netAmount || 0), 0),
       vatRate: Number(line.vatRate || 0),
       vatAmount: Number(line.vatAmount || 0),
       externalId: "",
@@ -278,11 +294,11 @@ function createInvoicePosting(invoice) {
     })),
   ];
 
-  if (vatAmount > 0) {
+  if (vatAmount !== 0) {
     postingLines.push({
       account: vatAccount.value.code,
-      debit: 0,
-      credit: vatAmount,
+      debit: Math.max(-vatAmount, 0),
+      credit: Math.max(vatAmount, 0),
       externalId: "",
       description: `Btw verkoopfactuur ${invoice.number}`,
     });
@@ -290,8 +306,9 @@ function createInvoicePosting(invoice) {
 
   return {
     number: `VF-${invoice.number}`,
+    code: invoice.bookCode ?? null,
     date: invoice.dateIso,
-    description: `Verkoopfactuur ${invoice.number} — ${invoice.customer}`,
+    description: lines[0]?.description || `Verkoopfactuur ${invoice.number}`,
     reference: invoice.number,
     vatRate: vatRates.length === 1 ? vatRates[0] : "Gemengd",
     amountIncludesVat: false,
@@ -573,6 +590,21 @@ const filteredLedgerRows = computed(() => {
         line.account !== vatAccount.value?.code &&
         (Number(line.vatRate) > 0 || Number(line.vatAmount)),
       );
+      const salesInvoice = entry.entryMode === "invoice"
+        ? invoices.value.find((invoice) =>
+            !invoice.isReconstructed &&
+            (invoice.number === entry.invoiceNumber ||
+              Number(invoice.journalEntryId) === Number(entry.id)),
+          )
+        : null;
+      const purchaseInvoice = purchaseInvoices.value.find(
+        (invoice) => Number(invoice.journaalpost_id) === Number(entry.id),
+      );
+      const invoiceSummaryAmount = salesInvoice
+        ? Number(salesInvoice.amount)
+        : purchaseInvoice
+          ? Number(purchaseInvoice.totaal)
+          : null;
       return entry.lines
         .map((line, index) => ({ line, index }))
         .filter(({ line, index }) =>
@@ -591,6 +623,7 @@ const filteredLedgerRows = computed(() => {
           entryDescription: entry.description,
           description: line.description || entry.description,
           reference: entry.reference,
+          invoiceSummaryAmount,
           vatRate: line.vatRate ?? entry.vatRate ?? 0,
           vatRateRelevant: line.vatAmount != null ||
             ((line.vatRate != null || entry.vatRate != null) &&
@@ -747,6 +780,10 @@ async function removeProduct(product) {
 }
 
 function openEmail(invoice) {
+  if (invoice.isPlatformBooking) {
+    notify("Een interne platformboeking kan niet per e-mail worden verzonden.");
+    return;
+  }
   emailInvoice.value = invoice;
   emailRecipient.value = invoice.email ?? "";
 }
@@ -758,12 +795,30 @@ function updateInvoiceEmail() {
   invoiceForm.value.email = customer?.emailadres ?? "";
 }
 
-function sendInvoice() {
-  if (!emailInvoice.value || !emailRecipient.value.trim()) return;
-  emailInvoice.value.email = emailRecipient.value.trim();
-  emailInvoice.value.status = "Verzonden";
-  notify(`Factuur ${emailInvoice.value.number} is klaar om te mailen (demo).`);
-  emailInvoice.value = null;
+async function sendInvoice() {
+  const invoice = emailInvoice.value;
+  if (!invoice || !emailRecipient.value.trim() || emailSending.value) return;
+  if (!Number.isSafeInteger(Number(invoice.id)) || Number(invoice.id) < 1) {
+    notify("Deze factuur is niet in de database opgeslagen en kan niet worden verzonden.");
+    return;
+  }
+
+  emailSending.value = true;
+  try {
+    await apiRequest(`/facturen/${invoice.id}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "open" }),
+    });
+    invoice.email = emailRecipient.value.trim();
+    invoice.statusCode = "open";
+    invoice.status = "Openstaand";
+    notify(`Factuur ${invoice.number} is bevestigd en staat nu open.`);
+    emailInvoice.value = null;
+  } catch (error) {
+    notify(`Factuur verzenden mislukt: ${error.message}`);
+  } finally {
+    emailSending.value = false;
+  }
 }
 
 function markPaid(invoice) {
@@ -816,6 +871,7 @@ function editInvoice(invoiceNumber) {
   invoiceFormError.value = "";
   invoiceForm.value = {
     number: invoice.number,
+    bookCode: invoice.bookCode ?? "",
     customerId: invoice.customerId,
     email: invoice.email ?? "",
     date: invoice.dateIso,
@@ -838,15 +894,25 @@ async function removeInvoice(invoiceNumber) {
     notify("Deze factuur kan niet worden verwijderd.");
     return;
   }
-  if (!window.confirm(`Factuur ${invoice.number} en de bijbehorende journaalpost verwijderen?`)) return;
+  const confirmation = invoice.isPlatformBooking
+    ? `Platformboeking ${invoice.number} en alle bijbehorende journaalposten verwijderen? Een gekoppelde geïmporteerde bankregel blijft bewaard en wordt opnieuw boekbaar.`
+    : `Factuur ${invoice.number} en de bijbehorende journaalpost verwijderen?`;
+  if (!window.confirm(confirmation)) return;
   try {
     await apiRequest(`/facturen/${invoice.id}`, { method: "DELETE" });
     invoices.value = invoices.value.filter((item) => item.id !== invoice.id);
-    ledgerEntries.value = ledgerEntries.value.filter((entry) =>
-      invoice.journalEntryId
-        ? Number(entry.id) !== Number(invoice.journalEntryId)
-        : entry.invoiceNumber !== invoice.number,
-    );
+    if (invoice.isPlatformBooking) {
+      ledgerEntries.value = ledgerEntries.value.filter(
+        (entry) => entry.reference !== invoice.number,
+      );
+      await loadBankImportEntries();
+    } else {
+      ledgerEntries.value = ledgerEntries.value.filter((entry) =>
+        invoice.journalEntryId
+          ? Number(entry.id) !== Number(invoice.journalEntryId)
+          : entry.invoiceNumber !== invoice.number,
+      );
+    }
     notify(`Factuur ${invoice.number} verwijderd.`);
   } catch (error) {
     notify(`Factuur verwijderen mislukt: ${error.message}`);
@@ -862,6 +928,7 @@ function resetInvoiceForm() {
     : "Het volgende factuurnummer kon niet worden bepaald. Controleer de boekingsinstellingen.";
   invoiceForm.value = {
     number: nextNumber,
+    bookCode: "",
     customerId: "",
     email: "",
     date,
@@ -942,11 +1009,19 @@ async function addInvoice() {
       (line) => !line.description.trim() || !line.account ||
         !["0", "9", "21"].includes(String(line.vatRate)) ||
         !Number.isFinite(Number(line.quantity)) || Number(line.quantity) <= 0 ||
-        !Number.isFinite(Number(line.amount)) || Number(line.amount) < 0 || line.net <= 0,
+        !Number.isFinite(Number(line.amount)) || Number(line.amount) === 0 || line.net === 0,
     )
   ) {
     invoiceFormError.value =
       "Vul voor elke factuurregel een omschrijving, tegenrekening en bedrag in.";
+    return;
+  }
+  if (invoiceGrossTotal.value === 0) {
+    invoiceFormError.value = "Het factuurtotaal mag niet nul zijn.";
+    return;
+  }
+  if (invoiceForm.value.bookCode.trim().length > 3) {
+    invoiceFormError.value = "De boekcode mag maximaal 3 tekens bevatten.";
     return;
   }
   const number = editingInvoice?.number ?? invoiceForm.value.number.trim();
@@ -969,7 +1044,7 @@ async function addInvoice() {
       "Er is geen debiteurenrekening ingesteld in het grootboek.";
     return;
   }
-  if (invoiceVatTotal.value > 0 && !vatAccount.value) {
+  if (invoiceVatTotal.value !== 0 && !vatAccount.value) {
     invoiceFormError.value =
       "Stel eerst de btw-verzamelrekening in bij de boekhoudinstellingen.";
     return;
@@ -982,11 +1057,12 @@ async function addInvoice() {
   );
   if (
     editingInvoice &&
-    (postingIndex < 0 ||
-      (!editingInvoice.isReconstructed && ledgerEntries.value[postingIndex].invoiceNumber !== number))
+    ((postingIndex < 0 && editingInvoice.isReconstructed) ||
+      (postingIndex >= 0 && !editingInvoice.isReconstructed &&
+        ledgerEntries.value[postingIndex].invoiceNumber !== number))
   ) {
     invoiceFormError.value =
-      "De bijbehorende grootboekboeking ontbreekt; deze factuur kan niet veilig worden bijgewerkt.";
+      "De bijbehorende grootboekboeking ontbreekt of hoort bij een andere factuur.";
     return;
   }
   if (!editingInvoice && postingIndex >= 0) {
@@ -1011,12 +1087,12 @@ async function addInvoice() {
       ? items[0].description
       : `${items[0].description} + ${items.length - 1} regels`;
   const vatLines =
-    invoiceVatTotal.value > 0
+    invoiceVatTotal.value !== 0
       ? [
           {
             account: vatAccount.value.code,
-            debit: 0,
-            credit: invoiceVatTotal.value,
+            debit: Math.max(-invoiceVatTotal.value, 0),
+            credit: Math.max(invoiceVatTotal.value, 0),
             externalId: "",
             description: `Btw verkoopfactuur ${number}`,
           },
@@ -1025,15 +1101,15 @@ async function addInvoice() {
   const postingLines = [
     {
       account: customerLedgerAccount.value.code,
-      debit: invoiceGrossTotal.value,
-      credit: 0,
+      debit: Math.max(invoiceGrossTotal.value, 0),
+      credit: Math.max(-invoiceGrossTotal.value, 0),
       externalId: customer.id,
       description: `Verkoopfactuur ${number}`,
     },
     ...items.map((line) => ({
       account: line.account,
-      debit: 0,
-      credit: line.netAmount,
+      debit: Math.max(-line.netAmount, 0),
+      credit: Math.max(line.netAmount, 0),
       vatRate: line.vatRate,
       vatAmount: line.vatAmount,
       externalId: "",
@@ -1058,6 +1134,7 @@ async function addInvoice() {
   }
   const invoicePayload = {
     factuurnummer: number,
+    boekcode: invoiceForm.value.bookCode.trim() || null,
     klant_id: Number(customer.id),
     ontvanger_email: invoiceForm.value.email.trim(),
     factuurdatum: invoiceForm.value.date,
@@ -1101,17 +1178,20 @@ async function addInvoice() {
     dueIso: dueDateIso,
     due: dueDateIso ? shortDate(dueDateIso) : "",
     amount: invoiceGrossTotal.value,
-    status: editingInvoice?.status ?? "Openstaand",
+    bookCode: invoiceForm.value.bookCode.trim(),
+    status: editingInvoice?.status ?? "Concept",
     statusCode: editingInvoice?.statusCode ?? "draft",
     isReconstructed: editingInvoice?.isReconstructed ?? false,
     paymentDate: editingInvoice?.paymentDate ?? "",
   };
   const postingRecord = {
     number: editingInvoice?.isReconstructed ? ledgerEntries.value[postingIndex].number : postingNumber,
-    code: editingInvoice?.isReconstructed ? ledgerEntries.value[postingIndex].code : undefined,
+    code: invoiceForm.value.bookCode.trim() || null,
     sequence: editingInvoice?.isReconstructed ? ledgerEntries.value[postingIndex].sequence : undefined,
     date: invoiceForm.value.date,
-    description: `Verkoopfactuur ${number} — ${customer.naam}`,
+    description: editingInvoice?.isReconstructed
+      ? ledgerEntries.value[postingIndex].description
+      : items[0]?.description || `Verkoopfactuur ${number}`,
     reference: number,
     vatRate: vatRates.length === 1 ? vatRates[0] : "Gemengd",
     amountIncludesVat: false,
@@ -1145,7 +1225,11 @@ async function addInvoice() {
       return;
     }
     invoices.value.splice(invoiceIndex, 1, invoiceRecord);
-    ledgerEntries.value.splice(postingIndex, 1, postingRecord);
+    if (postingIndex >= 0) {
+      ledgerEntries.value.splice(postingIndex, 1, postingRecord);
+    } else {
+      ledgerEntries.value.push(postingRecord);
+    }
   } else {
     if (Number.isInteger(Number(customer.id))) {
       try {
@@ -1318,6 +1402,7 @@ function editJournalEntry(bookNumber) {
   journalForm.value = {
     date: entry.date,
     bookNumber: entry.number,
+    bookCode: entry.code ?? "",
     description: entry.description,
     reference: entry.reference ?? "",
     debitAccount: entry.debitAccount ?? "",
@@ -1387,6 +1472,7 @@ function resetJournalForm() {
   journalForm.value = {
     date: new Date().toISOString().slice(0, 10),
     bookNumber: "",
+    bookCode: "",
     description: "",
     reference: "",
     debitAccount: "",
@@ -1616,6 +1702,7 @@ async function addJournalEntry() {
   const updatedEntry = {
     id: editingIndex >= 0 ? ledgerEntries.value[editingIndex].id : undefined,
     number: bookNumber,
+    code: journalForm.value.bookCode.trim() || null,
     date: journalForm.value.date,
     description: journalForm.value.description.trim(),
     reference: journalForm.value.reference.trim(),
@@ -1653,6 +1740,7 @@ async function addJournalEntry() {
         body: JSON.stringify({
           boekdatum: updatedEntry.date,
           boeknummer: updatedEntry.number,
+          boekcode: updatedEntry.code,
           omschrijving: updatedEntry.description,
           referentie: updatedEntry.reference || null,
           regels: updatedEntry.lines.map((line) => ({
@@ -1736,6 +1824,116 @@ async function loadBankImportEntries() {
     console.warn("Banktransacties konden niet worden geladen:", error.message);
   } finally {
     bankImportLoading.value = false;
+  }
+}
+
+async function linkBankCounterparty(transaction, external) {
+  try {
+    await apiRequest(`/banktransacties/${transaction.id}/tegenrekening`, {
+      method: "PATCH",
+      body: JSON.stringify({ externe_id: external.id }),
+    });
+    transaction.tegenpartij_externe_id = external.id;
+    transaction.tegenpartij_externe_naam = external.naam;
+    external.rekeningnummer ||= transaction.tegenpartij_rekeningnummer;
+    notify(`Tegenpartij ${external.naam} is aan de bankregel gekoppeld.`);
+  } catch (error) {
+    notify(`Externe aangemaakt, maar koppelen aan de bankregel mislukt: ${error.message}`);
+  }
+}
+
+function syncBankPaymentJournalLines(transaction, saved) {
+  if (!Array.isArray(saved.journaalpost_regels)) return;
+  const entry = ledgerEntries.value.find(
+    (item) => Number(item.id) === Number(transaction.journaalpost_id),
+  );
+  if (!entry) {
+    notify("De betaling is verwerkt, maar de bankjournaalpost ontbreekt in het scherm. Vernieuw de pagina om de boeking bij te werken.");
+    return;
+  }
+  entry.lines = saved.journaalpost_regels.map((line) => ({
+    account: line.rekeningcode,
+    debit: Number(line.debet_bedrag),
+    credit: Number(line.credit_bedrag),
+    externalId: line.externe_id || "",
+    description: line.omschrijving || "",
+    vatRate: line.btw_percentage == null ? null : Number(line.btw_percentage),
+    vatAmount: line.btw_bedrag == null ? null : Number(line.btw_bedrag),
+  }));
+}
+
+async function confirmBankInvoicePayment(transaction, suggestion) {
+  try {
+    const saved = await apiRequest(
+      `/banktransacties/${transaction.id}/factuurbetaling`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          type: suggestion.type,
+          invoice_id: suggestion.invoiceId,
+          manual: suggestion.manual === true,
+        }),
+      },
+    );
+    syncBankPaymentJournalLines(transaction, saved);
+    transaction.verkoopfactuur_id = saved.factuur_id;
+    transaction.inkoopfactuur_id = saved.inkoopfactuur_id;
+    if (suggestion.type === "verkoop") {
+      const invoice = invoices.value.find(
+        (item) => String(item.id) === String(saved.factuur_id),
+      );
+      if (invoice) {
+        invoice.statusCode = "paid";
+        invoice.status = "Betaald";
+        invoice.paymentDate = saved.betaaldatum;
+      }
+    } else {
+      const invoice = purchaseInvoices.value.find(
+        (item) => String(item.id) === String(saved.inkoopfactuur_id),
+      );
+      if (invoice) invoice.betaaldatum = saved.betaaldatum;
+    }
+    const differenceNotice = saved.payment_difference
+      ? ` Verschil ${money(saved.payment_difference.amount)} geboekt op ${saved.payment_difference.account_code}.`
+      : "";
+    notify(`${suggestion.type === "verkoop" ? "Verkoop" : "Inkoop"}factuur ${saved.factuurnummer} als betaald gekoppeld.${differenceNotice}`);
+    return true;
+  } catch (error) {
+    notify(`Betaling bevestigen mislukt: ${error.message}`);
+    return false;
+  }
+}
+
+async function unlinkBankInvoicePayment(transaction) {
+  try {
+    const saved = await apiRequest(
+      `/banktransacties/${transaction.id}/factuurbetaling`,
+      { method: "DELETE" },
+    );
+    syncBankPaymentJournalLines(transaction, saved);
+    if (saved.type === "verkoop") {
+      const invoice = invoices.value.find(
+        (item) => String(item.id) === String(saved.factuur_id),
+      );
+      if (invoice) {
+        invoice.statusCode = saved.status;
+        invoice.status = invoiceStatusLabels[saved.status] ?? "Openstaand";
+        invoice.paymentDate = "";
+      }
+    } else {
+      const invoice = purchaseInvoices.value.find(
+        (item) => String(item.id) === String(saved.inkoopfactuur_id),
+      );
+      if (invoice) invoice.betaaldatum = null;
+    }
+    transaction.verkoopfactuur_id = null;
+    transaction.inkoopfactuur_id = null;
+    const differenceNotice = saved.payment_difference
+      ? ` Het verschil van ${money(saved.payment_difference.amount)} is teruggedraaid.`
+      : "";
+    notify(`De betaling van factuur ${saved.factuurnummer} is ontkoppeld.${differenceNotice}`);
+  } catch (error) {
+    notify(`Betaling ontkoppelen mislukt: ${error.message}`);
   }
 }
 
@@ -1915,14 +2113,32 @@ function bookBankTransaction(transaction) {
   showJournalModal.value = true;
 }
 
-function navigateToBankTransaction(id) {
+function navigateToBankTransaction(id, rowKey = "") {
+  transactionsReturnTarget.value = { destination: "Bank", rowKey };
   bankNavigationTarget.value = id;
-  navigate("Bank");
+  navigate("Bank", true);
 }
 
-function navigateToInvoice(number, type = "verkoop", id = null) {
+function navigateToInvoice(number, type = "verkoop", id = null, rowKey = "") {
+  transactionsReturnTarget.value = { destination: "Facturen", rowKey };
   invoiceNavigationTarget.value = { number, type, id };
-  navigate("Facturen");
+  navigate("Facturen", true);
+}
+
+function returnToTransactions(destination) {
+  const target = transactionsReturnTarget.value;
+  if (target?.destination !== destination) return;
+  if (destination === "Facturen" && showInvoiceModal.value) {
+    showInvoiceModal.value = false;
+    resetInvoiceForm();
+  }
+  if (destination === "Bank" && showJournalModal.value) {
+    showJournalModal.value = false;
+    resetJournalForm();
+  }
+  transactionsReturnTarget.value = null;
+  journalNavigationTarget.value = target.rowKey ?? "";
+  navigate("Transacties");
 }
 
 function editBankTransaction(transaction) {
@@ -1988,6 +2204,129 @@ async function apiRequest(path, options = {}) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.fout || "API-verzoek mislukt.");
   return body;
+}
+
+async function loadPlatformTourData() {
+  try {
+    const data = await apiRequest("/platformtourboekingen");
+    platformCommissionRates.value = Object.fromEntries(
+      data.commissies.map((rate) => [String(rate.externe_id), Number(rate.commissie_percentage)]),
+    );
+    platformTourBookings.value = data.boekingen;
+    for (const invoice of invoices.value) {
+      const booking = data.boekingen.find(
+        (item) => Number(item.factuur_id) === Number(invoice.id),
+      );
+      invoice.isPlatformBooking = Boolean(booking);
+      invoice.platformBooking = booking ?? null;
+    }
+    platformTourBookingLoadError.value = "";
+    return data;
+  } catch (error) {
+    platformTourBookingLoadError.value = error.message;
+    throw error;
+  }
+}
+
+function mapPlatformPosting(posting) {
+  const lines = posting.lines.map((line) => ({
+    account: line.accountCode,
+    debit: Number(line.debit),
+    credit: Number(line.credit),
+    externalId: line.externalId ?? "",
+    description: line.description ?? "",
+    vatRate: line.vatRate ?? null,
+    vatAmount: line.vatAmount ?? null,
+  }));
+  return {
+    id: posting.id,
+    number: posting.number,
+    code: posting.code ?? null,
+    sequence: posting.sequence ?? null,
+    date: posting.date,
+    description: posting.description,
+    reference: posting.reference,
+    vatRate: lines.find((line) => line.vatRate != null)?.vatRate ?? 0,
+    amountIncludesVat: false,
+    entryMode: posting.entryMode,
+    invoiceNumber: posting.entryMode === "invoice" ? posting.reference : "",
+    lines,
+  };
+}
+
+async function createPlatformTourBooking(booking) {
+  const saved = await apiRequest("/platformtourboekingen", {
+    method: "POST",
+    body: JSON.stringify(booking),
+  });
+  const savedInvoice = saved.invoice;
+  const lines = savedInvoice.regels.map((line) => ({
+    id: line.id,
+    description: line.omschrijving,
+    account: line.rekeningcode,
+    netAmount: Number(line.netto_bedrag),
+    productId: "",
+    quantity: Number(line.aantal),
+    unit: line.eenheid,
+    unitPrice: Number(line.stukprijs),
+    vatRate: Number(line.btw_percentage),
+    vatAmount: Number(line.btw_bedrag),
+    total: Number(line.vermeld_bedrag),
+  }));
+  const invoice = {
+    id: savedInvoice.id,
+    number: savedInvoice.factuurnummer,
+    customer: savedInvoice.klant_naam,
+    customerId: savedInvoice.klant_id,
+    email: savedInvoice.ontvanger_email,
+    initials: savedInvoice.klant_naam
+      .split(/\s+/)
+      .map((part) => part[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase(),
+    color: "green",
+    description: lines[0]?.description ?? "",
+    lines,
+    dateIso: savedInvoice.factuurdatum,
+    date: shortDate(savedInvoice.factuurdatum),
+    dueIso: savedInvoice.vervaldatum,
+    due: savedInvoice.vervaldatum ? shortDate(savedInvoice.vervaldatum) : "",
+    amount: Number(savedInvoice.totaal),
+    status: "Openstaand",
+    statusCode: "open",
+    isReconstructed: false,
+    isPlatformBooking: true,
+    platformBooking: {
+      commissie_percentage: savedInvoice.commissie_percentage,
+      tourprijs: savedInvoice.tourprijs,
+      marge_inclusief_btw: saved.marge.bruto_inclusief_btw,
+      marge_journaalpost_id: saved.marge.journaalpost_id,
+    },
+    journalEntryId: savedInvoice.journaalpost_id,
+    paymentDate: "",
+  };
+  invoices.value.unshift(invoice);
+  ledgerEntries.value.unshift(...saved.postings.map(mapPlatformPosting));
+  const createdBooking = {
+    factuur_id: savedInvoice.id,
+    factuurnummer: savedInvoice.factuurnummer,
+    commissie_percentage: savedInvoice.commissie_percentage,
+    tourprijs: savedInvoice.tourprijs,
+    marge_inclusief_btw: saved.marge.bruto_inclusief_btw,
+    omzet_rekening_id: booking.omzet_rekening_id,
+    marge_journaalpost_id: saved.marge_journaalpost_id,
+  };
+  platformTourBookings.value.push(createdBooking);
+  invoice.platformBooking = createdBooking;
+  if (booking.bewaar_commissie_standaard) {
+    platformCommissionRates.value[String(savedInvoice.klant_id)] = Number(savedInvoice.commissie_percentage);
+  }
+  if (saved.banktransactie_ids.length) await loadBankImportEntries();
+  notify(
+    `Platformboeking ${invoice.number} opgeslagen. Omzet ${money(saved.marge.omzet_exclusief_btw)} en btw ${money(saved.marge.btw)} geboekt.`,
+  );
+  return invoice;
 }
 
 function mapLedgerAccount(account) {
@@ -2259,6 +2598,7 @@ async function addPurchaseInvoice(invoice, id = null) {
   purchaseInvoicesLoadError.value = "";
   const posting = {
     ...saved.journaalpost,
+    code: saved.journaalpost.code ?? null,
     reference: saved.factuurnummer,
     vatRate: 0,
     amountIncludesVat: false,
@@ -2323,15 +2663,6 @@ onMounted(async () => {
     }
 
     if (data.facturen?.length) {
-      const statusMap = {
-        draft: "Concept",
-        sent: "Verzonden",
-        paid: "Betaald",
-        overdue: "Te laat",
-        cancelled: "Concept",
-        open: "Openstaand",
-        unknown: "Onbekend",
-      };
       const linesByInvoice = new Map();
       for (const line of data.factuurregels || []) {
         const lines = linesByInvoice.get(line.factuur_id) || [];
@@ -2355,6 +2686,7 @@ onMounted(async () => {
       invoices.value = data.facturen.map((invoice) => ({
         id: invoice.id,
         number: invoice.factuurnummer,
+        bookCode: invoice.boekcode ?? "",
         customer: invoice.klant_naam,
         customerId: invoice.klant_id,
         email: invoice.ontvanger_email || "",
@@ -2372,12 +2704,18 @@ onMounted(async () => {
         dueIso: invoice.vervaldatum?.slice(0, 10) ?? null,
         due: invoice.vervaldatum ? shortDate(invoice.vervaldatum.slice(0, 10)) : "",
         amount: invoice.totaal,
-        status: statusMap[invoice.status] || "Concept",
+        status: invoiceStatusLabels[invoice.status] || "Concept",
         statusCode: invoice.status,
         isReconstructed: Boolean(invoice.gereconstrueerd),
         journalEntryId: invoice.journaalpost_id,
         paymentDate: invoice.betaaldatum?.slice(0, 10) ?? "",
       }));
+    }
+
+    try {
+      await loadPlatformTourData();
+    } catch (error) {
+      console.warn("Platformtourboekingen konden niet worden geladen:", error.message);
     }
 
     if (data.journaalposten?.length) {
@@ -2423,6 +2761,8 @@ onMounted(async () => {
       if (existingPosting) {
         existingPosting.entryMode = "invoice";
         existingPosting.invoiceNumber = invoice.number;
+        existingPosting.description =
+          invoice.lines[0]?.description || existingPosting.description;
         continue;
       }
 
@@ -2450,6 +2790,14 @@ onMounted(async () => {
     console.warn("Inkoopfacturen konden niet worden geladen:", error.message);
   } finally {
     purchaseInvoicesLoading.value = false;
+  }
+  for (const invoice of purchaseInvoices.value) {
+    const posting = ledgerEntries.value.find(
+      (entry) => Number(entry.id) === Number(invoice.journaalpost_id),
+    );
+    if (posting && invoice.eerste_regel_omschrijving) {
+      posting.description = invoice.eerste_regel_omschrijving;
+    }
   }
 
   try {
@@ -2492,6 +2840,7 @@ provide("bookkeeping", {
   splitJournalDraft,
   emailInvoice,
   emailRecipient,
+  emailSending,
   bankImportEntries,
   bankImportLoadError,
   bankImportLoading,
@@ -2506,6 +2855,10 @@ provide("bookkeeping", {
   invoiceGrossTotal,
   todayLabel,
   invoices,
+  platformCommissionRates,
+  platformTourBookingLoadError,
+  loadPlatformTourData,
+  createPlatformTourBooking,
   purchaseInvoices,
   purchaseInvoicesLoadError,
   getPurchaseInvoice,
@@ -2564,6 +2917,7 @@ provide("bookkeeping", {
   journalNavigationTarget,
   bankNavigationTarget,
   invoiceNavigationTarget,
+  transactionsReturnTarget,
   forcedJournalRowKey,
   navigateToJournalRow,
   notify,
@@ -2591,10 +2945,14 @@ provide("bookkeeping", {
   addJournalEntry,
   importBankXml,
   bookBankTransaction,
+  confirmBankInvoicePayment,
+  unlinkBankInvoicePayment,
   navigateToBankTransaction,
   navigateToInvoice,
+  returnToTransactions,
   editBankTransaction,
   removeBankPosting,
+  linkBankCounterparty,
   downloadReport,
 });
 </script>
@@ -2756,6 +3114,15 @@ provide("bookkeeping", {
         <RouterView />
       </div>
     </main>
+
+    <button
+      v-if="transactionsReturnTarget"
+      type="button"
+      class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) hover:bg-(--color-hover) fixed right-5 top-20 z-[60] flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium shadow-md"
+      @click="returnToTransactions(transactionsReturnTarget.destination)">
+      <ArrowLeft :size="14" />
+      Terug naar transacties
+    </button>
 
     <Transition name="toast">
       <div

@@ -1,18 +1,33 @@
 <script setup>
-import { computed, inject, nextTick, onMounted, watch } from "vue";
+import { computed, inject, nextTick, onMounted, ref, watch } from "vue";
 import {
   ArrowDownLeft,
+  Check,
   CircleHelp,
   Landmark,
+  Link2,
+  Pencil,
+  Square,
+  Trash2,
+  Unlink2,
+  UserRoundPlus,
 } from "@lucide/vue";
 import FooterInfo from "../components/FooterInfo.vue";
 import DataTable from "../components/DataTable.vue";
 import { calculateBankTotals } from "../bankTotals.mjs";
+import {
+  findInvoicePaymentSuggestions,
+  findManualInvoicePaymentCandidates,
+} from "../invoicePaymentSuggestions.mjs";
 
 const {
   bankImportEntries,
   bankImportLoadError,
   bankImportLoading,
+  invoices,
+  purchaseInvoices,
+  ledgerEntries,
+  externen,
   ledgerAccounts,
   accountRoleSettings,
   accountRoleSettingsLoading,
@@ -21,9 +36,13 @@ const {
   shortDate,
   notify,
   importBankXml,
+  openCreateExternalModal,
+  linkBankCounterparty,
   bookBankTransaction,
   editBankTransaction,
   removeBankPosting,
+  confirmBankInvoicePayment,
+  unlinkBankInvoicePayment,
   bankNavigationTarget,
 } = inject("bookkeeping");
 
@@ -44,11 +63,18 @@ onMounted(showTargetBankTransaction);
 watch(bankImportLoading, showTargetBankTransaction);
 
 const bankTotals = computed(() => {
-  if (bankImportLoading.value || bankImportLoadError.value || accountRoleSettingsLoading.value) {
+  if (
+    bankImportLoading.value ||
+    bankImportLoadError.value ||
+    accountRoleSettingsLoading.value
+  ) {
     return null;
   }
   if (accountRoleSettingsLoadError.value) {
-    return { error: "Het openingsaldo is niet beschikbaar: de boekhoudinstellingen konden niet worden geladen." };
+    return {
+      error:
+        "Het openingsaldo is niet beschikbaar: de boekhoudinstellingen konden niet worden geladen.",
+    };
   }
   return calculateBankTotals(
     bankImportEntries.value,
@@ -56,7 +82,263 @@ const bankTotals = computed(() => {
     accountRoleSettings.value.bankAccountId,
   );
 });
-const displayTotal = (value) => typeof value === "number" ? money(value) : "—";
+const displayTotal = (value) =>
+  typeof value === "number" ? money(value) : "—";
+const bankStatusFilter = ref("all");
+const bankSearchQuery = ref("");
+const sortColumn = ref("date");
+const sortDirection = ref("desc");
+const bankSortCollator = new Intl.Collator("nl-NL", {
+  numeric: true,
+  sensitivity: "base",
+});
+const bankEntriesWithRunningBalance = computed(() => {
+  const opening = bankTotals.value?.opening;
+  const hasOpeningBalance = typeof opening === "number";
+  let runningCents = hasOpeningBalance ? Math.round(opening * 100) : 0;
+  const balances = new Map();
+  const chronologicalEntries = bankImportEntries.value
+    .slice()
+    .sort(
+      (left, right) =>
+        String(left.boekdatum)
+          .slice(0, 10)
+          .localeCompare(String(right.boekdatum).slice(0, 10)) ||
+        Number(left.id) - Number(right.id),
+    );
+  for (const transaction of chronologicalEntries) {
+    runningCents += Math.round(Number(transaction.bedrag) * 100);
+    balances.set(
+      Number(transaction.id),
+      hasOpeningBalance ? runningCents / 100 : undefined,
+    );
+  }
+  return bankImportEntries.value.map((transaction) => ({
+    ...transaction,
+    runningBalance: balances.get(Number(transaction.id)),
+  }));
+});
+const filteredBankImportEntries = computed(() => {
+  const query = bankSearchQuery.value.trim().toLocaleLowerCase("nl-NL");
+  return bankEntriesWithRunningBalance.value
+    .filter(
+      (transaction) =>
+        bankStatusFilter.value === "all" ||
+        transaction.status === bankStatusFilter.value,
+    )
+    .filter((transaction) => {
+      if (!query) return true;
+      return [
+        transaction.boekdatum,
+        transaction.boekcode,
+        transaction.regelnummer,
+        transaction.omschrijving,
+        transaction.tegenpartij,
+        transaction.tegenpartij_rekeningnummer,
+        transaction.tegenpartij_externe_naam,
+        transaction.bank_referentie,
+        transaction.bedrag,
+        transaction.status === "geboekt" ? "geboekt" : "nog te boeken",
+      ].some((value) =>
+        String(value ?? "")
+          .toLocaleLowerCase("nl-NL")
+          .includes(query),
+      );
+    })
+    .sort((left, right) => {
+      let result = 0;
+      if (sortColumn.value === "date") {
+        result = String(left.boekdatum)
+          .slice(0, 10)
+          .localeCompare(String(right.boekdatum).slice(0, 10));
+      } else if (sortColumn.value === "code") {
+        result = bankSortCollator.compare(
+          String(left.boekcode ?? ""),
+          String(right.boekcode ?? ""),
+        );
+      } else if (sortColumn.value === "counterparty") {
+        result = bankSortCollator.compare(
+          String(left.tegenpartij_rekeningnummer ?? ""),
+          String(right.tegenpartij_rekeningnummer ?? ""),
+        );
+      }
+      if (result === 0) result = Number(left.id) - Number(right.id);
+      return sortDirection.value === "asc" ? result : -result;
+    });
+});
+
+function sortBy(column) {
+  if (sortColumn.value === column) {
+    sortDirection.value = sortDirection.value === "asc" ? "desc" : "asc";
+    return;
+  }
+  sortColumn.value = column;
+  sortDirection.value = "asc";
+}
+
+function sortIndicator(column) {
+  if (sortColumn.value !== column) return "↕";
+  return sortDirection.value === "asc" ? "↑" : "↓";
+}
+
+function ariaSort(column) {
+  if (sortColumn.value !== column) return "none";
+  return sortDirection.value === "asc" ? "ascending" : "descending";
+}
+
+function clearBankSearchAndStatus() {
+  bankSearchQuery.value = "";
+  bankStatusFilter.value = "all";
+}
+const paymentSuggestions = computed(() =>
+  findInvoicePaymentSuggestions({
+    bankTransactions: bankImportEntries.value,
+    salesInvoices: invoices.value,
+    purchaseInvoices: purchaseInvoices.value,
+    journalEntries: ledgerEntries.value,
+    accounts: ledgerAccounts,
+  }),
+);
+const paymentSuggestionsByBankId = computed(
+  () =>
+    new Map(
+      paymentSuggestions.value.map((suggestion) => [
+        String(suggestion.bankTransactionId),
+        suggestion,
+      ]),
+    ),
+);
+const manualPaymentCandidatesByBankId = computed(() => {
+  const candidatesByBankId = new Map();
+  for (const transaction of bankImportEntries.value) {
+    const bankId = String(transaction.id);
+    if (paymentSuggestionsByBankId.value.has(bankId)) continue;
+    const candidates = findManualInvoicePaymentCandidates(transaction, {
+      salesInvoices: invoices.value,
+      purchaseInvoices: purchaseInvoices.value,
+      journalEntries: ledgerEntries.value,
+      accounts: ledgerAccounts,
+    });
+    if (candidates.length) candidatesByBankId.set(bankId, candidates);
+  }
+  return candidatesByBankId;
+});
+const paymentSuggestionFor = (transaction) =>
+  paymentSuggestionsByBankId.value.get(String(transaction.id));
+const manualPaymentCandidatesFor = (transaction) =>
+  manualPaymentCandidatesByBankId.value.get(String(transaction.id)) ?? [];
+const manualPaymentTransaction = ref(null);
+const selectedManualPaymentKey = ref("");
+const manualPaymentSaving = ref(false);
+const manualPaymentCandidates = computed(() =>
+  manualPaymentTransaction.value
+    ? manualPaymentCandidatesFor(manualPaymentTransaction.value)
+    : [],
+);
+const selectedManualPayment = computed(
+  () =>
+    manualPaymentCandidates.value.find(
+      (candidate) =>
+        `${candidate.type}:${candidate.invoiceId}` ===
+        selectedManualPaymentKey.value,
+    ) ?? null,
+);
+const confirmedPaymentLabel = (transaction) => {
+  const salesInvoice = invoices.value.find(
+    (invoice) => String(invoice.id) === String(transaction.verkoopfactuur_id),
+  );
+  if (salesInvoice) return `${salesInvoice.number}`;
+  const purchaseInvoice = purchaseInvoices.value.find(
+    (invoice) => String(invoice.id) === String(transaction.inkoopfactuur_id),
+  );
+  return purchaseInvoice ? `${purchaseInvoice.factuurnummer}` : "";
+};
+function confirmPayment(transaction, suggestion) {
+  const invoiceType =
+    suggestion.type === "verkoop" ? "verkoopfactuur" : "inkoopfactuur";
+  const differenceNotice = suggestion.difference
+    ? ` De betaling wijkt ${money(Math.abs(suggestion.difference))} ${suggestion.difference > 0 ? "naar boven" : "naar beneden"} af; dit verschil wordt geboekt op VSCH.`
+    : "";
+  if (
+    !window.confirm(
+      `Bankbetaling ${money(suggestion.bankAmount)} koppelen aan ${invoiceType} ${suggestion.invoiceNumber} (factuur ${money(suggestion.amount)}) en als betaald markeren?${differenceNotice}`,
+    )
+  )
+    return;
+  confirmBankInvoicePayment(transaction, suggestion);
+}
+function undoPayment(transaction) {
+  if (
+    !window.confirm(
+      "De bevestigde factuurbetaling ontkoppelen en de eerdere factuurstatus herstellen?",
+    )
+  )
+    return;
+  unlinkBankInvoicePayment(transaction);
+}
+function openManualPayment(transaction) {
+  manualPaymentTransaction.value = transaction;
+  selectedManualPaymentKey.value = "";
+}
+function closeManualPayment() {
+  if (manualPaymentSaving.value) return;
+  manualPaymentTransaction.value = null;
+  selectedManualPaymentKey.value = "";
+}
+async function confirmManualPayment() {
+  if (
+    !manualPaymentTransaction.value ||
+    !selectedManualPayment.value ||
+    manualPaymentSaving.value
+  )
+    return;
+  manualPaymentSaving.value = true;
+  try {
+    const linked = await confirmBankInvoicePayment(
+      manualPaymentTransaction.value,
+      { ...selectedManualPayment.value, manual: true },
+    );
+    if (linked) {
+      manualPaymentTransaction.value = null;
+      selectedManualPaymentKey.value = "";
+    }
+  } finally {
+    manualPaymentSaving.value = false;
+  }
+}
+
+function addCounterpartyExternal(transaction) {
+  if (!transaction.tegenpartij_rekeningnummer) return;
+  openCreateExternalModal(
+    (external) => linkBankCounterparty(transaction, external),
+    {
+      naam: transaction.tegenpartij,
+      rekeningnummer: transaction.tegenpartij_rekeningnummer,
+      relatietype: Number(transaction.bedrag) > 0 ? "klant" : "leverancier",
+    },
+  );
+}
+
+function linkableExternals(transaction) {
+  const iban = String(transaction.tegenpartij_rekeningnummer ?? "")
+    .replaceAll(/\s/g, "")
+    .toUpperCase();
+  return externen.value.filter((external) => {
+    const externalIban = String(external.rekeningnummer ?? "")
+      .replaceAll(/\s/g, "")
+      .toUpperCase();
+    return !externalIban || externalIban === iban;
+  });
+}
+
+async function linkExistingExternal(transaction, event) {
+  const external = externen.value.find(
+    (party) => String(party.id) === event.target.value,
+  );
+  event.target.value = "";
+  if (!external) return;
+  await linkBankCounterparty(transaction, external);
+}
 
 async function handleBankXmlFile(event) {
   const file = event.target.files?.[0];
@@ -69,9 +351,12 @@ async function handleBankXmlFile(event) {
         ? `${result.added} transactie(s) ingelezen`
         : "Geen nieuwe transacties",
     ];
-    if (result.skipped) messages.push(`${result.skipped} overgeslagen als dubbel`);
+    if (result.skipped)
+      messages.push(`${result.skipped} overgeslagen als dubbel`);
     if (result.supplemented) {
-      messages.push(`bij ${result.supplemented} bestaande regel(s) het tegenpartij-IBAN aangevuld`);
+      messages.push(
+        `bij ${result.supplemented} bestaande regel(s) het tegenpartij-IBAN of de externe koppeling aangevuld`,
+      );
     }
     notify(`${messages.join("; ")}.`);
   } catch (error) {
@@ -85,13 +370,44 @@ async function handleBankXmlFile(event) {
 <template>
   <div class="flex h-[calc(100dvh-5.25rem)] min-h-0 flex-col">
     <header
-      class="mb-2 flex shrink-0 flex-wrap items-end justify-between gap-4">
-      <div>
-        <h1 class="text-2xl font-semibold tracking-[-1.1px]">Bank</h1>
-      </div>
-      <div class="flex flex-wrap items-center gap-2">
+      class="mb-2 grid w-full shrink-0 grid-cols-1 items-center gap-2 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+      <h1 class="shrink-0 text-2xl font-semibold tracking-[-1.1px]">Bank</h1>
+      <div class="flex flex-wrap items-center justify-center gap-2">
+        <label class="flex shrink-0 items-center gap-1.5 text-white">
+          Selecteer
+          <select
+            v-model="bankStatusFilter"
+            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) h-8 max-w-32"
+            aria-label="Filter banktransacties op status">
+            <option value="all">Alle bankregels</option>
+            <option value="nieuw">Nog te boeken</option>
+            <option value="geboekt">Geboekt</option>
+          </select>
+        </label>
         <label
-          class="primary-button text-(--color-surface) border-(--color-border) flex h-10 cursor-pointer items-center gap-2 rounded-lg border px-4 text-xs font-semibold">
+          class="flex shrink-0 items-center gap-1.5 text-white"
+          for="bank-search">
+          Zoek
+          <input
+            id="bank-search"
+            v-model="bankSearchQuery"
+            type="search"
+            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) h-8 w-full max-w-28"
+            placeholder="Zoek…" />
+        </label>
+      </div>
+      <div class="flex flex-col items-end gap-1 lg:justify-self-end">
+        <div class="flex shrink-0 items-center gap-2">
+          <h2 class="whitespace-nowrap text-xs font-semibold">
+            Geïmporteerde regels
+          </h2>
+          <span
+            class="bg-(--color-input-bg) rounded-full px-2 py-0.5 text-xs text-slate-600">
+            {{ bankImportEntries.length }}
+          </span>
+        </div>
+        <label
+          class="primary-button text-(--color-surface) border-(--color-border) flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-lg border px-3 text-xs font-semibold">
           <input
             class="sr-only"
             type="file"
@@ -106,22 +422,10 @@ async function handleBankXmlFile(event) {
     <section
       class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
       <div
-        class="border-(--color-border) flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-5 py-3">
-        <div class="flex items-center gap-2">
-          <h2 class="text-(--color-primary) text-base font-semibold">Geïmporteerde bankregels</h2>
-          <span class="bg-(--color-input-bg) rounded-full px-2 py-0.5 text-xs text-slate-600">
-            {{ bankImportEntries.length }}
-          </span>
-        </div>
-        <p class="text-xs text-slate-600">
-          De grootboekrekening voor de bank wordt automatisch gekozen; kies per regel de tegenrekening.
-        </p>
-      </div>
-      <div
         v-if="bankImportLoadError"
         class="m-4 rounded-lg border border-[#e9c9b8] bg-[#fbf1e9] px-4 py-3 text-xs text-[#8f5738]">
         Bankregels konden niet worden geladen: {{ bankImportLoadError }}
-        Controleer of migraties 009, 010 en 011 zijn uitgevoerd.
+        Controleer of migraties 009, 010, 011 en 023 zijn uitgevoerd.
       </div>
       <div
         v-else-if="bankImportLoading"
@@ -129,83 +433,286 @@ async function handleBankXmlFile(event) {
         Bankregels laden…
       </div>
       <DataTable
-        v-else-if="bankImportEntries.length"
+        v-else-if="filteredBankImportEntries.length"
         class="min-h-0 flex-1 px-2"
-        table-class="bank-table min-w-[995px] table-fixed">
+        table-class="bank-table min-w-[1110px] table-fixed border-collapse border border-(--color-border)">
         <colgroup>
-          <col class="w-[85px]" />
-          <col class="w-[45px]" />
-          <col class="w-[35px]" />
-          <col class="w-[215px]" />
-          <col class="w-[140px]" />
-          <col class="w-[100px]" />
-          <col class="w-[100px]" />
-          <col class="w-[115px]" />
-          <col class="w-[160px]" />
+          <col class="w-[8%]" />
+          <col class="w-[4%]" />
+          <col class="w-[2%]" />
+          <col class="w-[15%]" />
+          <col class="w-[12%]" />
+          <col class="w-[8%]" />
+          <col class="w-[5%]" />
+          <col class="w-[5%]" />
+          <col class="w-[5%]" />
+          <col class="w-[5%]" />
+          <col class="w-[5%]" />
+          <col class="w-[10%]" />
         </colgroup>
         <thead>
-          <tr class="table-head border-(--color-border)">
-            <th>DATUM</th>
-            <th>CD</th>
+          <tr class="table-head border border-slate-900">
+            <th :aria-sort="ariaSort('date')">
+              <button
+                type="button"
+                class="font-semibold"
+                @click="sortBy('date')">
+                DATUM
+                <span aria-hidden="true">{{ sortIndicator("date") }}</span>
+              </button>
+            </th>
+            <th :aria-sort="ariaSort('code')">
+              <button
+                type="button"
+                class="font-semibold"
+                @click="sortBy('code')">
+                Code
+                <span aria-hidden="true">{{ sortIndicator("code") }}</span>
+              </button>
+            </th>
             <th>#</th>
             <th>OMSCHRIJVING</th>
-            <th>TEGENPARTIJ</th>
+            <th :aria-sort="ariaSort('counterparty')">
+              <button
+                type="button"
+                class="font-semibold"
+                @click="sortBy('counterparty')">
+                Tegen
+                <span aria-hidden="true">
+                  {{ sortIndicator("counterparty") }}
+                </span>
+              </button>
+            </th>
+            <th>Naam</th>
             <th class="text-right">DEBET</th>
             <th class="text-right">CREDIT</th>
-            <th>STATUS</th>
-            <th></th>
+            <th class="text-right">LOPEND</th>
+            <th class="text-center">Info</th>
+            <th class="text-center">Geboekt</th>
+            <th class="text-center">Acties</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="transaction in bankImportEntries" :id="`bankregel-${transaction.id}`" :key="transaction.id" tabindex="-1" class="table-row">
-            <td class="whitespace-nowrap">{{ shortDate(transaction.boekdatum.slice(0, 10)) }}</td>
-            <td>{{ transaction.boekcode || "—" }}</td>
-            <td>{{ transaction.regelnummer ?? "—" }}</td>
+          <tr
+            v-for="transaction in filteredBankImportEntries"
+            :id="`bankregel-${transaction.id}`"
+            :key="transaction.id"
+            tabindex="-1"
+            class="table-row h-1">
+            <td class="whitespace-nowrap">
+              {{ shortDate(transaction.boekdatum.slice(0, 10)) }}
+            </td>
+            <td class="text-center">{{ transaction.boekcode || "—" }}</td>
+            <td class="text-center">{{ transaction.regelnummer ?? "—" }}</td>
             <td>
-              <span class="block truncate" :title="transaction.omschrijving">{{ transaction.omschrijving }}</span>
-              <span class="mt-0.5 block truncate text-xs text-slate-500" :title="`${transaction.rekening_iban} · ${transaction.bank_referentie}`">
-                {{ transaction.rekening_iban }} · {{ transaction.bank_referentie }}
-              </span>
-            </td>
-            <td>
-              <span class="block truncate font-medium" :title="transaction.tegenpartij">{{ transaction.tegenpartij }}</span>
-              <span v-if="transaction.tegenpartij_externe_naam" class="mt-0.5 block truncate text-xs text-[#54735c]" :title="transaction.tegenpartij_externe_naam">
-                Gekoppeld aan {{ transaction.tegenpartij_externe_naam }}
-              </span>
-              <span v-if="transaction.tegenpartij_rekeningnummer" class="mt-0.5 block truncate text-xs text-slate-500" :title="transaction.tegenpartij_rekeningnummer">
-                {{ transaction.tegenpartij_rekeningnummer }}
-              </span>
-            </td>
-            <td class="whitespace-nowrap text-right font-semibold">
-              {{ Number(transaction.bedrag) > 0 ? money(Number(transaction.bedrag)) : "—" }}
-            </td>
-            <td class="whitespace-nowrap text-right font-semibold">
-              {{ Number(transaction.bedrag) < 0 ? money(-Number(transaction.bedrag)) : "—" }}
+              <span class="block truncate" :title="transaction.omschrijving">{{
+                transaction.omschrijving.substring(0, 32)
+              }}</span>
             </td>
             <td>
               <span
-                class="whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium"
-                :class="transaction.status === 'geboekt' ? 'bg-[#edf5ee] text-[#477352]' : 'bg-[#f8f1e7] text-[#927141]'">
-                {{ transaction.status === "geboekt" ? "Geboekt" : "Nog te boeken" }}
+                class="block truncate font-medium"
+                :title="transaction.tegenpartij"
+                >{{ transaction.tegenpartij_rekeningnummer }}
               </span>
             </td>
-            <td class="text-right">
+            <td>
+              <span
+                v-if="transaction.tegenpartij_externe_naam"
+                class="text-primary mt-0.5 block truncate"
+                :title="transaction.tegenpartij_externe_naam">
+                {{ transaction.tegenpartij_externe_naam }}
+              </span>
+              <button
+                v-else-if="transaction.tegenpartij_rekeningnummer"
+                type="button"
+                class="table-action mt-1 inline-flex items-center gap-1"
+                :aria-label="`Externe aanmaken voor bankregel ${transaction.bank_referentie}`"
+                @click="addCounterpartyExternal(transaction)">
+                <UserRoundPlus :size="13" /> Nieuwe externe (optioneel)
+              </button>
+              <select
+                v-if="
+                  !transaction.tegenpartij_externe_naam &&
+                  transaction.tegenpartij_rekeningnummer &&
+                  linkableExternals(transaction).length
+                "
+                class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) mt-1 max-w-full p-1 text-[10px]"
+                :aria-label="`Bestaande externe koppelen aan bankregel ${transaction.bank_referentie}`"
+                @change="linkExistingExternal(transaction, $event)">
+                <option value="">Bestaande externe</option>
+                <option
+                  v-for="external in linkableExternals(transaction)"
+                  :key="external.id"
+                  :value="external.id">
+                  {{ external.naam }}
+                </option>
+              </select>
+              <span
+                v-if="!transaction.tegenpartij_externe_naam"
+                class="text-primary mt-1 block text-[10px]">
+              </span>
+              <span
+                v-if="transaction.tegenpartij_rekeningnummer"
+                class="text-primary mt-0.5 block truncate text-xs"
+                :title="transaction.tegenpartij_rekeningnummer">
+                <!-- {{ transaction.tegenpartij_rekeningnummer }} -->
+              </span>
+            </td>
+            <td class="whitespace-nowrap text-right font-semibold">
+              {{
+                Number(transaction.bedrag) > 0
+                  ? money(Number(transaction.bedrag))
+                  : ""
+              }}
+            </td>
+            <td class="whitespace-nowrap text-right font-semibold">
+              {{
+                Number(transaction.bedrag) < 0
+                  ? money(-Number(transaction.bedrag))
+                  : ""
+              }}
+            </td>
+            <td class="whitespace-nowrap text-right font-semibold">
+              {{ displayTotal(transaction.runningBalance) }}
+            </td>
+            <td class="text-center">
+              <span
+                v-if="paymentSuggestionFor(transaction)"
+                class="mt-1 block text-xs text-[#54735c]">
+                Mogelijke betaling:
+                {{
+                  paymentSuggestionFor(transaction).type === "verkoop"
+                    ? "verkoopfactuur"
+                    : "inkoopfactuur"
+                }}
+                {{ paymentSuggestionFor(transaction).invoiceNumber }} ·
+                {{ paymentSuggestionFor(transaction).partyName }}
+                <template v-if="paymentSuggestionFor(transaction).difference">
+                  · betaling
+                  {{
+                    money(
+                      Math.abs(paymentSuggestionFor(transaction).difference),
+                    )
+                  }}
+                  {{
+                    paymentSuggestionFor(transaction).difference > 0
+                      ? "hoger"
+                      : "lager"
+                  }}
+                  dan factuur; verschil naar VSCH
+                </template>
+              </span>
+              <span
+                v-else-if="
+                  transaction.verkoopfactuur_id || transaction.inkoopfactuur_id
+                "
+                class="text-primary mt-1 block">
+                {{ confirmedPaymentLabel(transaction) }}
+              </span>
+            </td>
+            <td class="text-center">
+              <span
+                class="inline-flex items-center justify-center"
+                role="img"
+                :aria-label="
+                  transaction.status === 'geboekt' ? 'Geboekt' : 'Nog te boeken'
+                "
+                :title="
+                  transaction.status === 'geboekt' ? 'Geboekt' : 'Nog te boeken'
+                ">
+                <Check
+                  v-if="transaction.status === 'geboekt'"
+                  :size="16"
+                  class="text-[#477352]" />
+                <Square v-else :size="16" class="text-[#927141]" />
+              </span>
+            </td>
+            <td class="text-center">
               <button
                 v-if="transaction.status === 'nieuw'"
                 type="button"
-                class="primary-button text-(--color-surface) inline-flex h-9 items-center whitespace-nowrap rounded-lg px-3 text-xs font-semibold"
+                class="primary-button text-(--color-surface) inline-flex h-5 items-center whitespace-nowrap rounded-lg px-3 text-xs font-semibold"
                 :aria-label="`Journaalpost maken voor bankregel ${transaction.bank_referentie}`"
                 @click="bookBankTransaction(transaction)">
                 Journaalpost maken
               </button>
-              <span v-else class="inline-flex gap-2 whitespace-nowrap">
-                <button type="button" class="table-action" :aria-label="`Bankboeking ${transaction.journaalpost_id} aanpassen`" @click="editBankTransaction(transaction)">Aanpassen</button>
-                <button type="button" class="table-action text-[#a46e48]" :aria-label="`Bankboeking ${transaction.journaalpost_id} verwijderen`" @click="removeBankPosting(transaction)">Verwijderen</button>
+              <span v-else class="inline-flex flex-wrap justify-end gap-2">
+                <button
+                  v-if="paymentSuggestionFor(transaction)"
+                  type="button"
+                  class="primary-button text-(--color-surface) inline-flex h-5 w-9 items-center justify-center rounded-lg"
+                  :aria-label="`Betaling van factuur ${paymentSuggestionFor(transaction).invoiceNumber} bevestigen`"
+                  :title="`Betaling van factuur ${paymentSuggestionFor(transaction).invoiceNumber} bevestigen`"
+                  @click="
+                    confirmPayment(
+                      transaction,
+                      paymentSuggestionFor(transaction),
+                    )
+                  ">
+                  <Link2 :size="14" aria-hidden="true" />
+                </button>
+                <button
+                  v-else-if="manualPaymentCandidatesFor(transaction).length"
+                  type="button"
+                  class="table-action inline-flex h-5 w-9 items-center justify-center"
+                  :aria-label="`Factuurbetaling voor bankregel ${transaction.bank_referentie} handmatig koppelen`"
+                  :title="`Factuurbetaling voor bankregel ${transaction.bank_referentie} handmatig koppelen`"
+                  @click="openManualPayment(transaction)">
+                  <Link2 :size="14" aria-hidden="true" />
+                </button>
+                <button
+                  v-if="
+                    transaction.verkoopfactuur_id ||
+                    transaction.inkoopfactuur_id
+                  "
+                  type="button"
+                  class="table-action inline-flex h-5 w-9 items-center justify-center"
+                  :aria-label="`Factuurbetaling van bankregel ${transaction.bank_referentie} ontkoppelen`"
+                  :title="`Factuurbetaling van bankregel ${transaction.bank_referentie} ontkoppelen`"
+                  @click="undoPayment(transaction)">
+                  <Unlink2 :size="14" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="table-action inline-flex h-5 w-9 items-center justify-center"
+                  :disabled="
+                    transaction.verkoopfactuur_id ||
+                    transaction.inkoopfactuur_id
+                  "
+                  :aria-label="`Bankboeking ${transaction.journaalpost_id} aanpassen`"
+                  :title="`Bankboeking ${transaction.journaalpost_id} aanpassen`"
+                  @click="editBankTransaction(transaction)">
+                  <Pencil :size="14" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="table-action inline-flex h-5 w-9 items-center justify-center text-[#a46e48]"
+                  :disabled="
+                    transaction.verkoopfactuur_id ||
+                    transaction.inkoopfactuur_id
+                  "
+                  :aria-label="`Bankboeking ${transaction.journaalpost_id} verwijderen`"
+                  :title="`Bankboeking ${transaction.journaalpost_id} verwijderen`"
+                  @click="removeBankPosting(transaction)">
+                  <Trash2 :size="14" aria-hidden="true" />
+                </button>
               </span>
             </td>
           </tr>
         </tbody>
       </DataTable>
+      <div
+        v-else-if="bankImportEntries.length"
+        class="flex min-h-0 flex-1 flex-col items-center justify-center px-5 py-12 text-center">
+        <p class="text-sm font-medium">Geen bankregels gevonden</p>
+        <button
+          type="button"
+          class="table-action mt-2"
+          @click="clearBankSearchAndStatus">
+          Wis zoekopdracht en statusfilter
+        </button>
+      </div>
       <div
         v-else
         class="flex min-h-0 flex-1 flex-col items-center justify-center px-5 py-12 text-center">
@@ -220,11 +727,92 @@ async function handleBankXmlFile(event) {
       </div>
     </section>
 
+    <div
+      v-if="manualPaymentTransaction"
+      class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+      @click.self="closeManualPayment">
+      <section
+        class="modal-card bg-(--color-backdrop) w-full max-w-xl rounded-2xl p-6 shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="manual-payment-title">
+        <div class="mb-4 flex items-center justify-between gap-4">
+          <h2 id="manual-payment-title" class="text-lg font-semibold">
+            Factuurbetaling handmatig koppelen
+          </h2>
+          <button
+            type="button"
+            aria-label="Sluiten"
+            :disabled="manualPaymentSaving"
+            @click="closeManualPayment">
+            ×
+          </button>
+        </div>
+        <p class="mb-4 text-sm">
+          Het factuurnummer ontbreekt of de automatische match is niet
+          eenduidig. Kies de juiste factuur. Bedrag, tegenpartij en
+          grootboekrekening worden gecontroleerd; een verschil tot €0,10 wordt
+          op betalings- en afrondingsverschillen (VSCH) geboekt.
+        </p>
+        <label class="form-label">
+          Factuur
+          <select
+            v-model="selectedManualPaymentKey"
+            class="form-input"
+            :disabled="manualPaymentSaving"
+            required>
+            <option value="">Selecteer factuur</option>
+            <option
+              v-for="candidate in manualPaymentCandidates"
+              :key="`${candidate.type}:${candidate.invoiceId}`"
+              :value="`${candidate.type}:${candidate.invoiceId}`">
+              {{ candidate.type === "verkoop" ? "Verkoop" : "Inkoop" }}
+              {{ candidate.invoiceNumber }} — {{ candidate.partyName }} —
+              factuur {{ money(candidate.amount) }}
+              <template v-if="candidate.difference">
+                — betaling {{ money(candidate.bankAmount) }} ({{
+                  money(Math.abs(candidate.difference))
+                }}
+                {{ candidate.difference > 0 ? "te veel" : "te weinig" }})
+              </template>
+            </option>
+          </select>
+        </label>
+        <p
+          v-if="!manualPaymentCandidates.length"
+          role="alert"
+          class="mt-3 text-sm text-[#a46e48]">
+          Er is geen open factuur met exact dit bedrag en deze externe op de
+          juiste debiteuren- of crediteurenrekening gevonden.
+        </p>
+        <div class="mt-5 flex justify-end gap-2 border-t pt-4">
+          <button
+            type="button"
+            class="h-5 rounded-lg border px-3 text-xs"
+            :disabled="manualPaymentSaving"
+            @click="closeManualPayment">
+            Annuleren
+          </button>
+          <button
+            type="button"
+            class="primary-button h-5 rounded-lg px-4 text-xs"
+            :disabled="!selectedManualPayment || manualPaymentSaving"
+            @click="confirmManualPayment">
+            {{ manualPaymentSaving ? "Koppelen..." : "Koppelen en bevestigen" }}
+          </button>
+        </div>
+      </section>
+    </div>
+
     <p class="mt-2 flex shrink-0 items-center gap-1.5 text-xs text-slate-100">
       <CircleHelp :size="13" />
-      Pak ZIP-bestanden eerst uit en importeer het CAMT.053 XML-bestand. De totalen zijn gebaseerd op alle geïmporteerde bankregels.
+      Pak ZIP-bestanden eerst uit en importeer het CAMT.053 XML-bestand. De
+      totalen zijn gebaseerd op alle geïmporteerde bankregels.
     </p>
-    <p v-if="bankTotals?.error" class="mt-1 shrink-0 text-xs text-[#8f5738]" role="alert">
+    <p
+      v-if="bankTotals?.error"
+      class="mt-1 shrink-0 text-xs text-[#8f5738]"
+      role="alert">
       {{ bankTotals.error }}
     </p>
     <FooterInfo
@@ -235,7 +823,7 @@ async function handleBankXmlFile(event) {
         `Credit ${displayTotal(bankTotals?.credit)}`,
         `Huidig saldo ${displayTotal(bankTotals?.balance)}`,
       ]"
-      :footer-right-text="`${bankImportEntries.length} bankregels`" />
+      :footer-right-text="`${filteredBankImportEntries.length} van ${bankImportEntries.length} bankregels`" />
   </div>
 </template>
 
@@ -243,5 +831,10 @@ async function handleBankXmlFile(event) {
 :deep(.bank-table th),
 :deep(.bank-table td) {
   padding: 0.5rem;
+  border: 1px solid var(--color-slate-500);
+}
+
+:deep(.bank-table thead) {
+  box-shadow: 0 2px 0 var(--color-slate-800);
 }
 </style>
