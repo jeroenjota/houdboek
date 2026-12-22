@@ -36,7 +36,7 @@ export function calculateSplitJournalVat({
       continue;
     }
     if (!vatAccount) {
-      setError("Stel eerst de btw-verzamelrekening in.");
+      setError("De actieve grootboekrekening BTWX ontbreekt.");
       continue;
     }
     if (!Number.isFinite(debit) || !Number.isFinite(credit) || (debit > 0) === (credit > 0) || debit < 0 || credit < 0) {

@@ -8,6 +8,7 @@ import ExternalsView from "../views/ExternalsView.vue";
 import CompanyDetailsView from "../views/CompanyDetailsView.vue";
 import PlaceholderView from "../views/PlaceholderView.vue";
 import ProductsView from "../views/ProductsView.vue";
+import ReportsView from "../views/ReportsView.vue";
 
 const routes = [
   { path: "/", redirect: "/overzicht" },
@@ -56,7 +57,7 @@ const routes = [
   {
     path: "/rapportages",
     name: "reports",
-    component: PlaceholderView,
+    component: ReportsView,
     meta: { label: "Rapportages" },
   },
   {

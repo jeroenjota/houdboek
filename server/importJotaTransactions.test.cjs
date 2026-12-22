@@ -166,7 +166,8 @@ test("excludes invoice source lines and bank groups, imports supplementary D lin
   assert.equal(revenue.creditCents, 10000);
   assert.equal(revenue.vatRate, 21);
   assert.equal(revenue.vatAmount, 21);
-  assert.equal(supplementary.lines.find((line) => line.accountCode === "BTWV").creditCents, 2100);
+  assert.equal(supplementary.lines.find((line) => line.accountCode === "BTWX").creditCents, 2100);
+  assert.equal(supplementary.lines.some((line) => line.accountCode === "BTWV"), false);
 
   const supplierPosting = plan.groups.find((group) => group.sourceCode === "D??");
   assert.equal(supplierPosting.bookCode, "D17");

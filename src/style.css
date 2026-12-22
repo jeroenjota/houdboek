@@ -68,3 +68,13 @@ h1, h2 {
 .status-onbekend {
   background-color: #8f5738;
 }
+
+.pill-te-laat {
+  color: white;
+  background: var(--color-red-800);
+  padding: 1px 4px;
+}
+
+.status-te-laat {
+  background-color: #a44f35;
+}

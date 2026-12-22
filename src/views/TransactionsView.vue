@@ -3,7 +3,7 @@ import { computed, inject, nextTick, onMounted, onUnmounted, ref } from "vue";
 import JournalEntriesModal from "../components/JournalEntriesModal.vue";
 import DataTable from "../components/DataTable.vue";
 import FooterInfo from "../components/FooterInfo.vue";
-import { Pencil, Plus, Search, Trash2 } from "@lucide/vue";
+import { Check, Pencil, Plus, Search, Trash2, Zap } from "@lucide/vue";
 import { compareJournalPositions } from "../journalSorting.js";
 import { groupJournalRows } from "../journalOverview.js";
 
@@ -40,6 +40,10 @@ const selectedExternal = ref(null);
 const selectedRowKey = ref("");
 const expandedEntries = ref(new Set());
 const transactionTableBody = ref(null);
+const transactionsBalanced = computed(() =>
+  Math.round(journalTotals.value.debit * 100) ===
+  Math.round(journalTotals.value.credit * 100),
+);
 let entriesDialogOpener = null;
 function openAccountEntries(line, event) {
   const account = ledgerAccounts.find((item) => item.code === line.account) ?? {
@@ -468,172 +472,36 @@ const sortedLedgerRows = computed(() => {
             </td>
           </tr>
         </tbody>
-        <!-- <tfoot
-          v-if="!journalQuery"
-          class="border-(--color-border) bg-(--color-secondary) border-t">
-          <tr class="text-(--color-surface) text-xs font-semibold">
-            <td colspan="6" class="px-5 py-3">
-              Totaal — debet en credit zijn in balans
-            </td>
-            <td class="px-3 py-3 text-right">
-              {{ money(journalTotals.debit) }}
-            </td>
-            <td class="px-5 py-3 text-right">
-              {{ money(journalTotals.credit) }}
-            </td>
-            <td></td>
-          </tr>
-        </tfoot> -->
       </DataTable>
     </section>
-    <!-- <section
-      class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
-      <div class="border-(--color-border) shrink-0 border-b px-5 py-3">
-        <h2 class="panel-title text-base font-semibold">
-          Rekeningsaldi
-        </h2>
-        <p class="mt-1 text-xs text-slate-500">
-          Beginstanden en boekingsmutaties per grootboekrekening
-        </p>
-      </div>
-      <DataTable
-        class="min-h-0 flex-1 px-2"
-        table-class="min-w-[900px]">
-        <thead>
-          <tr class="table-head border-(--color-border)">
-            <th>REKENING</th>
-            <th>GROEP</th>
-            <th class="text-right">BEGINSTAND</th>
-            <th class="text-right">MUTATIES DEBET</th>
-            <th class="text-right">MUTATIES CREDIT</th>
-            <th class="text-right">SALDO</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="account in accountTotals"
-            :key="account.code"
-            class="table-row">
-            <td>
-              <span class="text-(--color-primary) font-medium">{{
-                account.code
-              }}</span
-              ><span class="ml-2">{{ account.name }}</span>
-            </td>
-            <td>{{ account.group }}</td>
-            <td class="text-right">
-              {{ money(account.beginningBalance) }}
-            </td>
-            <td class="text-right">
-              {{ account.debit ? money(account.debit) : "—" }}
-            </td>
-            <td class="text-right">
-              {{ account.credit ? money(account.credit) : "—" }}
-            </td>
-            <td class="text-(--color-primary) pr-5 text-right font-medium">
-              {{
-                account.balance
-                  ? `${money(Math.abs(account.balance))} ${account.balance > 0 ? "D" : "C"}`
-                  : "—"
-              }}
-            </td>
-          </tr>
-        </tbody>
-      </DataTable>
-    </section>
-    <section
-      class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
-      <div
-        class="border-(--color-border) flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-5 py-3">
-        <div>
-          <h2 class="panel-title text-base font-semibold">
-            Debiteuren- en crediteurenboek
-          </h2>
-          <p class="mt-1 text-xs text-slate-500">
-            Open saldo per klant of leverancier, gekoppeld aan de bijbehorende
-            grootboekrekening
-          </p>
-        </div>
-        <div class="flex flex-wrap gap-x-5 gap-y-1 text-xs">
-          <span class="text-slate-500"
-            >Te ontvangen
-            <strong class="text-(--color-primary) ml-1">{{
-              money(debtorOpenTotal)
-            }}</strong></span
-          >
-          <span class="text-slate-500"
-            >Te betalen
-            <strong class="text-(--color-primary) ml-1">{{
-              money(creditorOpenTotal)
-            }}</strong></span
-          >
-        </div>
-      </div>
-      <DataTable
-        class="min-h-0 flex-1 px-2"
-        table-class="min-w-[850px]">
-        <thead>
-          <tr class="table-head border-(--color-border)">
-            <th>EXTERNE</th>
-            <th>TYPE</th>
-            <th>GROOTBOEKREKENING</th>
-            <th class="text-right">SALDO</th>
-            <th>STATUS</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="party in externalBalances"
-            :key="party.key"
-            class="table-row">
-            <td>
-              <span class="text-(--color-primary) font-medium">{{
-                party.naam
-              }}</span
-              ><span class="mt-0.5 block text-[9px] text-slate-400">{{
-                party.emailadres || "Geen e-mailadres"
-              }}</span>
-            </td>
-            <td>
-              {{
-                party.relatietype === "klant"
-                  ? "Klant / debiteur"
-                  : party.relatietype === "leverancier"
-                    ? "Leverancier / crediteur"
-                    : "Beide"
-              }}
-            </td>
-            <td>
-              <span class="text-(--color-primary) font-medium">{{
-                party.accountCode
-              }}</span
-              ><span class="ml-1.5">{{ party.accountName }}</span>
-            </td>
-            <td class="text-(--color-primary) text-right font-medium">
-              {{ party.balance ? money(Math.abs(party.balance)) : "—" }}
-            </td>
-            <td class="pr-5">
-              {{
-                party.hasEntries
-                  ? party.balance
-                    ? party.externalType === "klant"
-                      ? "Te ontvangen"
-                      : "Te betalen"
-                    : "Vereffend"
-                  : "Geen boekingen"
-              }}
-            </td>
-          </tr>
-        </tbody>
-      </DataTable>
-    </section> -->
     <FooterInfo
       footer-title="Boekingstotalen"
       :footer-text-items="[
         `Debet ${money(journalTotals.debit)}`,
         `Credit ${money(journalTotals.credit)}`,
+        `Verschil ${money(Math.abs(journalTotals.debit - journalTotals.credit))}`,
       ]"
-      :footer-right-text="`${ledgerAccounts.length} grootboekrekeningen`" />
+      :footer-right-text="`${sortedLedgerRows.length} boekingen / ${ledgerAccounts.length} grootboekrekeningen`">
+      <template #status>
+        <Check
+          v-if="transactionsBalanced"
+          :size="38"
+          :stroke-width="3"
+          class="text-green-500"
+          role="img"
+          aria-label="Boekingen in evenwicht"
+          title="Boekingen in evenwicht" />
+        <Zap
+          v-else
+          :size="38"
+          :stroke-width="3"
+          class="text-red-500"
+          role="img"
+          aria-label="Boekingen niet in evenwicht"
+          title="Boekingen niet in evenwicht" />
+      </template>
+    </FooterInfo>
+
     <JournalEntriesModal
       :account="selectedAccount"
       :external="selectedExternal"

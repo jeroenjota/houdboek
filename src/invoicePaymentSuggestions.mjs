@@ -40,7 +40,8 @@ function makeCandidate(
   const paymentDifference = bankAmount === null || invoiceAmount === null
     ? null
     : Math.abs(bankAmount) - invoiceAmount;
-  if (!externalId || invoiceAmount === null || invoiceAmount <= 0 ||
+  if (invoice.hasJournalSettlements ||
+      !externalId || invoiceAmount === null || invoiceAmount <= 0 ||
       bankAmount === null || Math.sign(bankAmount) !== expectedSign ||
       paymentDifference === null ||
       Math.abs(paymentDifference) > MAX_PAYMENT_DIFFERENCE_CENTS ||
@@ -117,7 +118,8 @@ export function findInvoicePaymentSuggestions({
   const accountList = accounts ?? [];
   for (const transaction of bankTransactions ?? []) {
     if (transaction.status !== "geboekt" ||
-        transaction.verkoopfactuur_id || transaction.inkoopfactuur_id) continue;
+        transaction.verkoopfactuur_id || transaction.inkoopfactuur_id ||
+        transaction.verdeling_actief) continue;
 
     for (const invoice of salesInvoices ?? []) {
       if (["paid", "cancelled", "unknown"].includes(invoice.statusCode)) continue;
@@ -170,7 +172,8 @@ export function findManualInvoicePaymentCandidates(transaction, {
   accounts,
 }) {
   if (transaction?.status !== "geboekt" ||
-      transaction.verkoopfactuur_id || transaction.inkoopfactuur_id) return [];
+      transaction.verkoopfactuur_id || transaction.inkoopfactuur_id ||
+      transaction.verdeling_actief) return [];
 
   const candidates = [];
   for (const invoice of salesInvoices ?? []) {

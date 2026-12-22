@@ -17,7 +17,9 @@ defineProps({
         :key="index"
         class="text-(--color-surface) text-lg">
         {{ item }}
-      </p>  
+      </p>
+      <!-- Vinkje of bliksempje --  -->
+      <slot name="status" />
     </div>
     <p class="text-(--color-surface) text-lg">{{ footerRightText }}</p>
   </footer>

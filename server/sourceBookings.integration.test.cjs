@@ -72,13 +72,29 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     } else if (Number(paymentSchema.columns_found) !== 4) {
       throw new Error("De betalingsmigratie 023 is onvolledig in het gekloonde schema.");
     }
+    const allocationMigration = fs.readFileSync(
+      path.join(root, "server/migrations/024_verdeelde_factuurbetalingen.sql"),
+      "utf8",
+    );
+    for (const statement of allocationMigration.split(/;\s*(?:\r?\n|$)/).map((part) => part.trim()).filter(Boolean)) {
+      await connection.query(statement);
+    }
+    const settlementMigration = fs.readFileSync(
+      path.join(root, "server/migrations/025_factuurjournaal_afboekingen.sql"),
+      "utf8",
+    );
+    for (const statement of settlementMigration.split(/;\s*(?:\r?\n|$)/).map((part) => part.trim()).filter(Boolean)) {
+      await connection.query(statement);
+    }
     await connection.query(`INSERT INTO grootboekrekeningen
       (id, rekeningcode, naam, categorie, normale_zijde, externe_verplicht)
       VALUES (1,'DEBI','Debiteuren','BALANS','debit',1), (2,'BTWX','Btw','BALANS','credit',0),
       (3,'OMZET','Omzet','W&V','credit',0), (4,'CRED','Crediteuren','BALANS','credit',1),
       (5,'KOST','Kosten','W&V','debit',0), (6,'BANK','Bank','BALANS','debit',0),
       (7,'KAS','Kas','BALANS','debit',0), (8,'TOUR','Tussenrekening tours','BALANS','debit',0),
-      (9,'VSCH','Betalings en afrondingsverschillen','W&V','debit',0)`);
+      (9,'VSCH','Betalings en afrondingsverschillen','W&V','debit',0),
+      (10,'X','Kruispost algemeen','BALANS','debit',0),
+      (11,'BTWV','Btw kwartaalafsluiting','BALANS','credit',0)`);
     await connection.query("INSERT INTO externen (id,code,naam,relatietype) VALUES (1,'K','Klant','klant'),(2,'L','Leverancier','leverancier')");
     await connection.query("INSERT INTO boekhoudinstellingen (id,voorbelasting_rekening_id,af_te_dragen_rekening_id,verkooprekening_ids,geconfigureerd,boekjaar,start_factuurnummer,bankrekening_id) VALUES (1,2,2,'[3]',1,2026,1,6)");
 
@@ -104,6 +120,317 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
       });
       return { status: response.status, body: response.status === 204 ? null : await response.json() };
     }
+    const [settlementSalesPosting] = await connection.query(
+      `INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving, referentie)
+       VALUES ('2026-04-01', 'VF-SETTLE-SALES', 'Verkoopfactuur', 'SETTLE-SALES')`,
+    );
+    await connection.query(
+      `INSERT INTO journaalregels
+       (journaalpost_id, regelnummer, grootboekrekening_id, externe_id,
+        omschrijving, debet_bedrag, credit_bedrag)
+       VALUES (?, 1, 1, 1, 'Debiteur', 100, 0),
+              (?, 2, 3, NULL, 'Omzet', 0, 100)`,
+      [settlementSalesPosting.insertId, settlementSalesPosting.insertId],
+    );
+    const [settlementSalesInvoice] = await connection.query(
+      `INSERT INTO facturen
+       (factuurnummer, klant_id, journaalpost_id, factuurdatum, status,
+        subtotaal, btw_totaal, totaal)
+       VALUES ('SETTLE-SALES', 1, ?, '2026-04-01', 'open', 100, 0, 100)`,
+      [settlementSalesPosting.insertId],
+    );
+    const settlementSalesSources = [];
+    for (const [number, date, amount, counterAccount, counterSide] of [
+      ["CASH-SALES-1", "2026-04-02", 30, 7, "debet"],
+      ["CREDIT-NOTE-SALES", "2026-04-03", 20, 3, "debet"],
+      ["CASH-SALES-2", "2026-04-04", 50, 7, "debet"],
+    ]) {
+      const [posting] = await connection.query(
+        "INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving) VALUES (?, ?, ?)",
+        [date, number, number],
+      );
+      await connection.query(
+        `INSERT INTO journaalregels
+         (journaalpost_id, regelnummer, grootboekrekening_id, externe_id,
+          omschrijving, debet_bedrag, credit_bedrag)
+         VALUES (?, 1, 1, 1, 'Afboeking debiteur', 0, ?),
+                (?, 2, ?, NULL, ?, ?, ?)`,
+        [
+          posting.insertId, amount, posting.insertId, counterAccount, number,
+          counterSide === "debet" ? amount : 0,
+          counterSide === "credit" ? amount : 0,
+        ],
+      );
+      settlementSalesSources.push(posting.insertId);
+    }
+    const salesSettlementUrl = `/facturen/${settlementSalesInvoice.insertId}/afboekingen`;
+    const salesSettlements = await request(salesSettlementUrl, "GET");
+    assert.equal(salesSettlements.status, 200);
+    assert.equal(salesSettlements.body.journaalregels.length, 3);
+    const salesCashLine = salesSettlements.body.journaalregels.find(
+      (line) => Number(line.journaalpost_id) === settlementSalesSources[0],
+    );
+    assert.equal((await request(salesSettlementUrl, "POST", {
+      journaalpost_id: settlementSalesSources[0], journaalregel_nummer: salesCashLine.regelnummer, bedrag: 15,
+    })).status, 201);
+    assert.equal((await request(salesSettlementUrl, "POST", {
+      journaalpost_id: settlementSalesSources[0], journaalregel_nummer: salesCashLine.regelnummer, bedrag: 20,
+    })).status, 409);
+    assert.equal((await request(salesSettlementUrl, "POST", {
+      journaalpost_id: settlementSalesSources[0], journaalregel_nummer: salesCashLine.regelnummer, bedrag: 15,
+    })).status, 201);
+    const salesCreditLine = salesSettlements.body.journaalregels.find(
+      (line) => Number(line.journaalpost_id) === settlementSalesSources[1],
+    );
+    assert.equal((await request(salesSettlementUrl, "POST", {
+      journaalpost_id: settlementSalesSources[1], journaalregel_nummer: salesCreditLine.regelnummer, bedrag: 20,
+    })).status, 201);
+    const salesLastLine = salesSettlements.body.journaalregels.find(
+      (line) => Number(line.journaalpost_id) === settlementSalesSources[2],
+    );
+    const fullySettledSales = await request(salesSettlementUrl, "POST", {
+      journaalpost_id: settlementSalesSources[2], journaalregel_nummer: salesLastLine.regelnummer, bedrag: 50,
+    });
+    assert.equal(fullySettledSales.status, 201);
+    assert.equal(fullySettledSales.body.status, "paid");
+    assert.equal(fullySettledSales.body.betaaldatum, "2026-04-04");
+    assert.equal((await request(`/journaalposten/${settlementSalesSources[2]}`, "DELETE")).status, 409);
+    const salesAfterFullPayment = await request(salesSettlementUrl, "GET");
+    assert.equal(salesAfterFullPayment.body.afgeboekt, 100);
+    assert.equal(salesAfterFullPayment.body.openstaand, 0);
+    const lastSalesLink = salesAfterFullPayment.body.afboekingen.at(-1);
+    assert.equal((await request(`${salesSettlementUrl}/${lastSalesLink.id}`, "DELETE")).status, 200);
+    const reopenedSales = await request(salesSettlementUrl, "GET");
+    assert.equal(reopenedSales.body.openstaand, 50);
+    const [[reopenedSalesRow]] = await connection.query(
+      "SELECT status, betaaldatum FROM facturen WHERE id = ?",
+      [settlementSalesInvoice.insertId],
+    );
+    assert.equal(reopenedSalesRow.status, "open");
+    assert.equal(reopenedSalesRow.betaaldatum, null);
+
+    const [settlementPurchasePosting] = await connection.query(
+      `INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving, referentie)
+       VALUES ('2026-04-01', 'IF-SETTLE-PURCHASE', 'Inkoopfactuur', 'SETTLE-PURCHASE')`,
+    );
+    await connection.query(
+      `INSERT INTO journaalregels
+       (journaalpost_id, regelnummer, grootboekrekening_id, externe_id,
+        omschrijving, debet_bedrag, credit_bedrag)
+       VALUES (?, 1, 5, NULL, 'Kosten', 80, 0),
+              (?, 2, 4, 2, 'Crediteur', 0, 80)`,
+      [settlementPurchasePosting.insertId, settlementPurchasePosting.insertId],
+    );
+    const [settlementPurchaseInvoice] = await connection.query(
+      `INSERT INTO inkoopfacturen
+       (factuurnummer, leverancier_id, factuurdatum, vervaldatum,
+        subtotaal, btw_totaal, totaal, journaalpost_id)
+       VALUES ('SETTLE-PURCHASE', 2, '2026-04-01', '2026-04-15', 80, 0, 80, ?)`,
+      [settlementPurchasePosting.insertId],
+    );
+    const [settlementPurchaseSource] = await connection.query(
+      "INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving) VALUES ('2026-04-05', 'CASH-PURCHASE', 'Kasbetaling inkoopfactuur')",
+    );
+    await connection.query(
+      `INSERT INTO journaalregels
+       (journaalpost_id, regelnummer, grootboekrekening_id, externe_id,
+        omschrijving, debet_bedrag, credit_bedrag)
+       VALUES (?, 1, 4, 2, 'Crediteurbetaling', 50, 0),
+              (?, 2, 7, NULL, 'Kas', 0, 50)`,
+      [settlementPurchaseSource.insertId, settlementPurchaseSource.insertId],
+    );
+    const purchaseSettlementUrl = `/inkoopfacturen/${settlementPurchaseInvoice.insertId}/afboekingen`;
+    const purchaseCandidates = await request(purchaseSettlementUrl, "GET");
+    const purchasePaymentLine = purchaseCandidates.body.journaalregels.find(
+      (line) => Number(line.journaalpost_id) === settlementPurchaseSource.insertId,
+    );
+    assert.ok(purchasePaymentLine);
+    assert.equal((await request(purchaseSettlementUrl, "POST", {
+      journaalpost_id: settlementPurchaseSource.insertId,
+      journaalregel_nummer: purchasePaymentLine.regelnummer,
+      bedrag: 50,
+    })).status, 201);
+    const [[paidPurchaseAfterJournalSettlement]] = await connection.query(
+      "SELECT betaaldatum FROM inkoopfacturen WHERE id = ?",
+      [settlementPurchaseInvoice.insertId],
+    );
+    assert.equal(paidPurchaseAfterJournalSettlement.betaaldatum, null);
+    const [settlementPurchaseCredit] = await connection.query(
+      "INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving) VALUES ('2026-04-06', 'CREDIT-NOTE-PURCHASE', 'Creditnota leverancier')",
+    );
+    await connection.query(
+      `INSERT INTO journaalregels
+       (journaalpost_id, regelnummer, grootboekrekening_id, externe_id,
+        omschrijving, debet_bedrag, credit_bedrag)
+       VALUES (?, 1, 4, 2, 'Crediteur creditnota', 30, 0),
+              (?, 2, 5, NULL, 'Kosten creditnota', 0, 30)`,
+      [settlementPurchaseCredit.insertId, settlementPurchaseCredit.insertId],
+    );
+    const purchaseAfterCash = await request(purchaseSettlementUrl, "GET");
+    const purchaseCreditLine = purchaseAfterCash.body.journaalregels.find(
+      (line) => Number(line.journaalpost_id) === settlementPurchaseCredit.insertId,
+    );
+    assert.ok(purchaseCreditLine);
+    assert.equal((await request(purchaseSettlementUrl, "POST", {
+      journaalpost_id: settlementPurchaseCredit.insertId,
+      journaalregel_nummer: purchaseCreditLine.regelnummer,
+      bedrag: 30,
+    })).status, 201);
+    const [[fullyPaidPurchase]] = await connection.query(
+      "SELECT betaaldatum FROM inkoopfacturen WHERE id = ?",
+      [settlementPurchaseInvoice.insertId],
+    );
+    assert.equal(fullyPaidPurchase.betaaldatum, "2026-04-06");
+    const allocationInvoices = [];
+    for (const [number, amount, status] of [["GROUP-A", 356.25, "open"], ["GROUP-B", 285, "sent"]]) {
+      const [posting] = await connection.query(
+        "INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving, referentie) VALUES ('2026-04-01', ?, ?, ?)",
+        [`VF-${number}`, number, number],
+      );
+      await connection.query(
+        `INSERT INTO journaalregels
+         (journaalpost_id, regelnummer, grootboekrekening_id, externe_id, debet_bedrag, credit_bedrag)
+         VALUES (?, 1, 1, 1, ?, 0), (?, 2, 3, NULL, 0, ?)`,
+        [posting.insertId, amount, posting.insertId, amount],
+      );
+      const [invoiceRow] = await connection.query(
+        `INSERT INTO facturen (factuurnummer, klant_id, journaalpost_id, factuurdatum, status, totaal)
+         VALUES (?, 1, ?, '2026-04-01', ?, ?)`,
+        [number, posting.insertId, status, amount],
+      );
+      allocationInvoices.push({ id: invoiceRow.insertId, postingId: posting.insertId });
+    }
+    const [allocationPosting] = await connection.query(
+      `INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving, referentie)
+       VALUES ('2026-04-03', 'GROUP-PAYMENT', 'Gecombineerde betaling', 'GROUP-B')`,
+    );
+    const [allocationBank] = await connection.query(
+      `INSERT INTO banktransacties
+       (rekening_iban, bank_referentie, boekdatum, bedrag, valuta, tegenpartij, omschrijving,
+        tegenpartij_externe_id, status, journaalpost_id, grootboekrekening_code)
+       VALUES ('NL00BANK0000000000', 'GROUP-PAYMENT', '2026-04-03', 641.25, 'EUR',
+         'Klant', 'Gecombineerde betaling', 1, 'geboekt', ?, 'BANK')`,
+      [allocationPosting.insertId],
+    );
+    await connection.query(
+      `INSERT INTO journaalregels
+       (journaalpost_id, regelnummer, grootboekrekening_id, externe_id, debet_bedrag, credit_bedrag)
+       VALUES (?, 1, 6, NULL, 641.25, 0), (?, 2, 10, NULL, 0, 641.25)`,
+      [allocationPosting.insertId, allocationPosting.insertId],
+    );
+    const allocationUrl = `/banktransacties/${allocationBank.insertId}/factuurverdeling`;
+    const allocationIds = allocationInvoices.map((item) => item.id);
+    assert.equal((await request(allocationUrl, "POST", {
+      factuur_ids: [allocationIds[0]], verschil_afboeken: false,
+    })).status, 409);
+    assert.equal((await request(allocationUrl, "POST", {
+      factuur_ids: [allocationIds[0], allocationIds[0]], verschil_afboeken: false,
+    })).status, 400);
+    await connection.query("UPDATE banktransacties SET tegenpartij_externe_id = 2 WHERE id = ?", [allocationBank.insertId]);
+    assert.equal((await request(allocationUrl, "POST", {
+      factuur_ids: allocationIds, verschil_afboeken: false,
+    })).status, 409);
+    await connection.query("UPDATE banktransacties SET tegenpartij_externe_id = 1 WHERE id = ?", [allocationBank.insertId]);
+    await connection.query(
+      "UPDATE journaalregels SET grootboekrekening_id = 5 WHERE journaalpost_id = ? AND regelnummer = 2",
+      [allocationPosting.insertId],
+    );
+    assert.equal((await request(allocationUrl, "POST", {
+      factuur_ids: allocationIds, verschil_afboeken: false,
+    })).status, 409);
+    await connection.query(
+      "UPDATE journaalregels SET grootboekrekening_id = 10 WHERE journaalpost_id = ? AND regelnummer = 2",
+      [allocationPosting.insertId],
+    );
+    const allocated = await request(allocationUrl, "POST", {
+      factuur_ids: allocationIds, verschil_afboeken: false,
+    });
+    assert.equal(allocated.status, 200, JSON.stringify(allocated.body));
+    assert.equal(allocated.body.facturen.length, 2);
+    const [paidAllocationInvoices] = await connection.query(
+      "SELECT status, betaaldatum FROM facturen WHERE id IN (?) ORDER BY id", [allocationIds],
+    );
+    assert.ok(paidAllocationInvoices.every((item) => item.status === "paid" && item.betaaldatum === "2026-04-03"));
+    const [[debtorAllocation]] = await connection.query(
+      "SELECT grootboekrekening_id, externe_id, credit_bedrag FROM journaalregels WHERE journaalpost_id = ? AND regelnummer = 2",
+      [allocationPosting.insertId],
+    );
+    assert.equal(debtorAllocation.grootboekrekening_id, 1);
+    assert.equal(debtorAllocation.externe_id, 1);
+    assert.equal(Number(debtorAllocation.credit_bedrag), 641.25);
+    assert.equal((await request(`/banktransacties/${allocationBank.insertId}/journaalpost/${allocationPosting.insertId}`, "DELETE")).status, 409);
+    assert.equal((await request(`/banktransacties/${allocationBank.insertId}/tegenrekening`, "PATCH", { externe_id: 1 })).status, 409);
+    assert.equal((await request(allocationUrl, "POST", {
+      factuur_ids: allocationIds, verschil_afboeken: false,
+    })).status, 409);
+    assert.equal((await request(`/banktransacties/${allocationBank.insertId}/factuurbetaling`, "POST", {
+      type: "verkoop", invoice_id: allocationIds[0], manual: true,
+    })).status, 409);
+    const bankWithAllocation = (await request("/banktransacties", "GET")).body.find(
+      (item) => Number(item.id) === allocationBank.insertId,
+    );
+    assert.equal(bankWithAllocation.verdeling_actief, true);
+    assert.deepEqual(bankWithAllocation.verdeling_facturen, ["GROUP-A", "GROUP-B"]);
+    await connection.query(
+      "UPDATE journaalregels SET credit_bedrag = 640 WHERE journaalpost_id = ? AND regelnummer = 2",
+      [allocationPosting.insertId],
+    );
+    assert.equal((await request(allocationUrl, "DELETE")).status, 409);
+    await connection.query(
+      "UPDATE journaalregels SET credit_bedrag = 641.25 WHERE journaalpost_id = ? AND regelnummer = 2",
+      [allocationPosting.insertId],
+    );
+    const unallocated = await request(allocationUrl, "DELETE");
+    assert.equal(unallocated.status, 200, JSON.stringify(unallocated.body));
+    const [restoredAllocationInvoices] = await connection.query(
+      "SELECT status, betaaldatum FROM facturen WHERE id IN (?) ORDER BY id", [allocationIds],
+    );
+    assert.deepEqual(restoredAllocationInvoices.map((item) => item.status), ["open", "sent"]);
+    assert.ok(restoredAllocationInvoices.every((item) => item.betaaldatum === null));
+    const [[restoredCounter]] = await connection.query(
+      "SELECT grootboekrekening_id, externe_id, credit_bedrag FROM journaalregels WHERE journaalpost_id = ? AND regelnummer = 2",
+      [allocationPosting.insertId],
+    );
+    assert.equal(restoredCounter.grootboekrekening_id, 10);
+    assert.equal(restoredCounter.externe_id, null);
+    assert.equal(Number(restoredCounter.credit_bedrag), 641.25);
+
+    for (const amount of [641.20, 641.30]) {
+      await connection.query("UPDATE banktransacties SET bedrag = ? WHERE id = ?", [amount, allocationBank.insertId]);
+      await connection.query(
+        "UPDATE journaalregels SET debet_bedrag = ? WHERE journaalpost_id = ? AND regelnummer = 1",
+        [amount, allocationPosting.insertId],
+      );
+      await connection.query(
+        "UPDATE journaalregels SET credit_bedrag = ? WHERE journaalpost_id = ? AND regelnummer = 2",
+        [amount, allocationPosting.insertId],
+      );
+      assert.equal((await request(allocationUrl, "POST", {
+        factuur_ids: allocationIds, verschil_afboeken: false,
+      })).status, 409);
+      const withDifference = await request(allocationUrl, "POST", {
+        factuur_ids: allocationIds, verschil_afboeken: true,
+      });
+      assert.equal(withDifference.status, 200, JSON.stringify(withDifference.body));
+      const [[differenceLine]] = await connection.query(
+        "SELECT debet_bedrag, credit_bedrag FROM journaalregels WHERE journaalpost_id = ? AND grootboekrekening_id = 9",
+        [allocationPosting.insertId],
+      );
+      assert.equal(Number(differenceLine.debet_bedrag), amount < 641.25 ? 0.05 : 0);
+      assert.equal(Number(differenceLine.credit_bedrag), amount > 641.25 ? 0.05 : 0);
+      assert.equal((await request(allocationUrl, "DELETE")).status, 200);
+      const [[remainingDifference]] = await connection.query(
+        "SELECT COUNT(*) AS aantal FROM journaalregels WHERE journaalpost_id = ? AND grootboekrekening_id = 9",
+        [allocationPosting.insertId],
+      );
+      assert.equal(remainingDifference.aantal, 0);
+    }
+    await connection.query("DELETE FROM banktransacties WHERE id = ?", [allocationBank.insertId]);
+    await connection.query("DELETE FROM journaalregels WHERE journaalpost_id = ?", [allocationPosting.insertId]);
+    await connection.query("DELETE FROM journaalposten WHERE id = ?", [allocationPosting.insertId]);
+    await connection.query("DELETE FROM facturen WHERE id IN (?)", [allocationIds]);
+    await connection.query("DELETE FROM journaalregels WHERE journaalpost_id IN (?)", [allocationInvoices.map((item) => item.postingId)]);
+    await connection.query("DELETE FROM journaalposten WHERE id IN (?)", [allocationInvoices.map((item) => item.postingId)]);
     const bankImport = {
       rekening_iban: "NL00BANK0000000000",
       bank_referentie: "reimport-test",
@@ -877,6 +1204,150 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
       platformPostingIds,
     );
     assert.equal(Number(remainingPlatformPostings.aantal), 0);
+
+    const vatMigrationPostings = new Map();
+    for (const bookCode of ["D01", "X01", "X2", "X3", "B01"]) {
+      const [posting] = await connection.query(
+        `INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving, boekcode)
+         VALUES ('2026-03-31', ?, 'BTW-verwerking', ?)`,
+        [`VAT-MIGRATION-${bookCode}`, bookCode],
+      );
+      const isSales = bookCode !== "B01";
+      await connection.query(
+        `INSERT INTO journaalregels
+         (journaalpost_id, regelnummer, grootboekrekening_id,
+          omschrijving, debet_bedrag, credit_bedrag)
+         VALUES (?, 1, 11, 'BTW verkoop', 0, 21),
+                (?, 2, ?, 'Tegenboeking', ?, ?)`,
+        [
+          posting.insertId,
+          posting.insertId,
+          isSales ? 3 : 5,
+          isSales ? 0 : 21,
+          isSales ? 21 : 0,
+        ],
+      );
+      vatMigrationPostings.set(bookCode, posting.insertId);
+    }
+    const [bankVatPaymentPosting] = await connection.query(
+      `INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving, boekcode)
+       VALUES ('2026-03-31', 'VAT-BANK-PAYMENT', 'Btw-betaling', 'D02')`,
+    );
+    await connection.query(
+      `INSERT INTO journaalregels
+       (journaalpost_id, regelnummer, grootboekrekening_id,
+        omschrijving, debet_bedrag, credit_bedrag)
+       VALUES (?, 1, 11, 'BTW-afdracht', 21, 0),
+              (?, 2, 6, 'Bankbetaling', 0, 21)`,
+      [bankVatPaymentPosting.insertId, bankVatPaymentPosting.insertId],
+    );
+    await connection.query(
+      `INSERT INTO banktransacties
+       (rekening_iban, bank_referentie, boekdatum, bedrag, valuta,
+        tegenpartij, omschrijving, status, journaalpost_id, grootboekrekening_code)
+       VALUES ('NL00BANK0000000000', 'VAT-BANK-PAYMENT', '2026-03-31', -21,
+         'EUR', 'Belastingdienst', 'BTW-afdracht', 'geboekt', ?, 'BANK')`,
+      [bankVatPaymentPosting.insertId],
+    );
+    vatMigrationPostings.set("BANKPAY", bankVatPaymentPosting.insertId);
+    const [vatRefundPosting] = await connection.query(
+      `INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving, boekcode)
+       VALUES ('2026-07-29', 'VAT-REFUND-2026-07-29', 'BTW-terugstorting', 'D02')`,
+    );
+    await connection.query(
+      `INSERT INTO journaalregels
+       (journaalpost_id, regelnummer, grootboekrekening_id,
+        omschrijving, debet_bedrag, credit_bedrag)
+       VALUES (?, 1, 11, 'BTW-terugstorting', 0, 25.46),
+              (?, 2, 6, 'Bankontvangst', 25.46, 0)`,
+      [vatRefundPosting.insertId, vatRefundPosting.insertId],
+    );
+    await connection.query(
+      `INSERT INTO banktransacties
+       (rekening_iban, bank_referentie, boekdatum, bedrag, valuta,
+        tegenpartij, omschrijving, status, journaalpost_id, grootboekrekening_code)
+       VALUES ('NL00BANK0000000000', 'VAT-REFUND-2026-07-29', '2026-07-29', 25.46,
+         'EUR', 'Belastingdienst', 'BTW-terugstorting', 'geboekt', ?, 'BANK')`,
+      [vatRefundPosting.insertId],
+    );
+    vatMigrationPostings.set("REFUND", vatRefundPosting.insertId);
+    const [ziggoCorrectionPosting] = await connection.query(
+      `INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving, boekcode)
+       VALUES ('2026-08-21', 'VAT-ZIGGO-2026-08-21', 'Herstel Ziggo Prive', 'C37')`,
+    );
+    await connection.query(
+      `INSERT INTO journaalregels
+       (journaalpost_id, regelnummer, grootboekrekening_id,
+        omschrijving, debet_bedrag, credit_bedrag)
+       VALUES (?, 1, 11, 'BTW V21 - Herstel Ziggo Zakelijk', 0, 1.62),
+              (?, 2, 5, 'Herstel Ziggo Zakelijk', 1.62, 0)`,
+      [ziggoCorrectionPosting.insertId, ziggoCorrectionPosting.insertId],
+    );
+    vatMigrationPostings.set("ZIGGO", ziggoCorrectionPosting.insertId);
+    await connection.query(fs.readFileSync(
+      path.join(root, "server/migrations/026_btwv_naar_btwx.sql"),
+      "utf8",
+    ));
+    for (const [bookCode, postingId] of vatMigrationPostings) {
+      const [[line]] = await connection.query(
+        `SELECT rekeningcode FROM journaalregels jr
+         JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+         WHERE jr.journaalpost_id = ? AND jr.regelnummer = 1`,
+        [postingId],
+      );
+      assert.equal(
+        line.rekeningcode,
+        ["D01", "REFUND", "ZIGGO"].includes(bookCode) ? "BTWX" : "BTWV",
+      );
+    }
+    const [[refundBankLine]] = await connection.query(
+      `SELECT gr.rekeningcode, jr.debet_bedrag, jr.credit_bedrag
+       FROM journaalregels jr
+       JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+       WHERE jr.journaalpost_id = ? AND jr.regelnummer = 2`,
+      [vatRefundPosting.insertId],
+    );
+    assert.equal(refundBankLine.rekeningcode, "BANK");
+    assert.equal(Number(refundBankLine.debet_bedrag), 25.46);
+    assert.equal(Number(refundBankLine.credit_bedrag), 0);
+
+    const [jotaRefundPosting] = await connection.query(
+      `INSERT INTO journaalposten
+       (boekdatum, boeknummer, omschrijving, boekcode, regelnummer)
+       VALUES ('2026-07-29', 'B07-20260729-285', 'Moonflash Limited refund', 'B07', 48)`,
+    );
+    const [nearMatchPosting] = await connection.query(
+      `INSERT INTO journaalposten
+       (boekdatum, boeknummer, omschrijving, boekcode, regelnummer)
+       VALUES ('2026-07-29', 'B07-20260729-286', 'Other B07 posting', 'B07', 49)`,
+    );
+    for (const postingId of [jotaRefundPosting.insertId, nearMatchPosting.insertId]) {
+      await connection.query(
+        `INSERT INTO journaalregels
+         (journaalpost_id, regelnummer, grootboekrekening_id,
+          omschrijving, debet_bedrag, credit_bedrag)
+         VALUES (?, 1, 11, 'BTW-regel', 0, 25.46),
+                (?, 2, 5, 'Tegenboeking', 25.46, 0)`,
+        [postingId, postingId],
+      );
+    }
+    await connection.query(fs.readFileSync(
+      path.join(root, "server/migrations/027_btwx_jota_refund.sql"),
+      "utf8",
+    ));
+    for (const [postingId, expectedAccount] of [
+      [jotaRefundPosting.insertId, "BTWX"],
+      [nearMatchPosting.insertId, "BTWV"],
+    ]) {
+      const [[vatLine]] = await connection.query(
+        `SELECT gr.rekeningcode
+         FROM journaalregels jr
+         JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+         WHERE jr.journaalpost_id = ? AND jr.regelnummer = 1`,
+        [postingId],
+      );
+      assert.equal(vatLine.rekeningcode, expectedAccount);
+    }
   } finally {
     if (server && server.exitCode === null && server.signalCode === null) {
       server.kill("SIGTERM");

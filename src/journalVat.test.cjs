@@ -83,7 +83,7 @@ test("een kosten-creditcorrectie boekt voorbelasting credit", async () => {
 test("onjuiste keuzes en dubbele of ontbrekende btw-rekeningen geven een fout", async () => {
   assert.match((await calculate([{ account: "bank", debit: 10, vatRate: 21 }])).error, /geen kosten- of omzetrekening/);
   assert.match((await calculate([{ account: "kosten", debit: 10, vatRate: 6 }])).error, /geldig btw-percentage/);
-  assert.match((await calculate([{ account: "kosten", debit: 10, vatRate: 21 }], false, { vatAccount: null })).error, /Stel eerst/);
+  assert.match((await calculate([{ account: "kosten", debit: 10, vatRate: 21 }], false, { vatAccount: null })).error, /BTWX ontbreekt/);
   assert.match((await calculate([
     { account: "kosten", debit: 10, vatRate: 21 },
     { account: "BTWX", debit: 2.1, vatRate: 0 },

@@ -34,8 +34,10 @@ import { calculateSplitJournalVat } from "./journalVat.js";
 import { calculateInvoiceLineAmounts } from "./invoiceAmounts.mjs";
 import { nextInvoiceNumber as calculateNextInvoiceNumber } from "./invoiceNumber.mjs";
 import { invoiceDueDate } from "./invoiceDueDate.mjs";
+import { invoiceDisplayStatus } from "./invoiceStatus.mjs";
 import { bankAccountForIban } from "./bankTotals.mjs";
 import { applyLedgerVatDefault } from "./ledgerVatDefault.mjs";
+import { createVatQuarterClosingJournal } from "./overviewData.mjs";
 
 const route = useRoute();
 const router = useRouter();
@@ -45,8 +47,8 @@ const navigate = (label, preserveTransactionsReturn = false) => {
   if (!preserveTransactionsReturn) transactionsReturnTarget.value = null;
   const paths = {
     Overzicht: "/overzicht",
-    Facturen: "/facturen",
-    "Producten & diensten": "/producten-diensten",
+    "Facturen": "/facturen",
+    "Items": "/producten-diensten",
     Bank: "/bank",
     Transacties: "/transacties",
     Grootboek: "/grootboekrekeningen",
@@ -129,18 +131,10 @@ const bankImportLoading = ref(true);
 const activeBankImportId = ref(null);
 const editingBankImportId = ref(null);
 const activeBankLedgerAccountCode = ref("");
+const vatCloseSaving = ref(false);
 const toast = ref("");
 const toastTimer = ref();
 const invoiceFormError = ref("");
-const invoiceStatusLabels = {
-  draft: "Concept",
-  sent: "Verzonden",
-  paid: "Betaald",
-  overdue: "Te laat",
-  cancelled: "Concept",
-  open: "Openstaand",
-  unknown: "Onbekend",
-};
 const invoiceForm = ref({
   number: "",
   bookCode: "",
@@ -187,6 +181,8 @@ const companyInitials = computed(() => {
 });
 
 const invoices = ref([]);
+const startDataLoading = ref(true);
+const startDataLoadError = ref("");
 const platformCommissionRates = ref({});
 const platformTourBookings = ref([]);
 const platformTourBookingLoadError = ref("");
@@ -219,15 +215,13 @@ const customerLedgerAccount = computed(() =>
 const supplierLedgerAccount = computed(() =>
   ledgerAccounts.find((account) => account.externalType === "leverancier"),
 );
-const vatAccount = computed(() => {
-  const { inputVatAccountId, outputVatAccountId } = accountRoleSettings.value;
-  if (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value ||
-      !inputVatAccountId || inputVatAccountId !== outputVatAccountId) return undefined;
-  return ledgerAccounts.find((account) =>
-    String(account.id) === inputVatAccountId &&
-    account.category === "BALANS" && !account.externalRequired,
-  );
-});
+const vatAccount = computed(() =>
+  ledgerAccounts.find((account) =>
+    account.code === "BTWX" &&
+    account.category === "BALANS" &&
+    !account.externalRequired,
+  ),
+);
 const externen = ref([]);
 const externeBeginstanden = ref([]);
 const ledgerEntries = ref([]);
@@ -237,11 +231,11 @@ let ledgerAccountCreatedCallback = null;
 const navItems = [
   { label: "Overzicht", icon: LayoutDashboard },
   { label: "Facturen", icon: FileText },
-  { label: "Producten & diensten", icon: Package },
   { label: "Bank", icon: Landmark },
   { label: "Transacties", icon: FilePlus2 },
   { label: "Grootboek", icon: BookOpen },
   { label: "Externen", icon: UsersRound },
+  { label: "Items", icon: Package },
   { label: "Rapportages", icon: ArrowUpRight },
 ];
 const money = (value) =>
@@ -811,7 +805,7 @@ async function sendInvoice() {
     });
     invoice.email = emailRecipient.value.trim();
     invoice.statusCode = "open";
-    invoice.status = "Openstaand";
+    invoice.status = invoiceDisplayStatus(invoice.statusCode, invoice.dueIso);
     notify(`Factuur ${invoice.number} is bevestigd en staat nu open.`);
     emailInvoice.value = null;
   } catch (error) {
@@ -852,6 +846,7 @@ async function updateReconstructedInvoiceDetails(invoice, details) {
   invoice.email = details.ontvanger_email.trim();
   invoice.dueIso = details.vervaldatum;
   invoice.due = details.vervaldatum ? shortDate(details.vervaldatum) : "";
+  invoice.status = invoiceDisplayStatus(invoice.statusCode, invoice.dueIso);
   for (const line of invoice.lines) {
     line.description = details.regels.find((item) => item.id === line.id).omschrijving.trim();
   }
@@ -1045,8 +1040,7 @@ async function addInvoice() {
     return;
   }
   if (invoiceVatTotal.value !== 0 && !vatAccount.value) {
-    invoiceFormError.value =
-      "Stel eerst de btw-verzamelrekening in bij de boekhoudinstellingen.";
+    invoiceFormError.value = "De actieve grootboekrekening BTWX ontbreekt.";
     return;
   }
   const postingNumber = `VF-${number}`;
@@ -1179,7 +1173,10 @@ async function addInvoice() {
     due: dueDateIso ? shortDate(dueDateIso) : "",
     amount: invoiceGrossTotal.value,
     bookCode: invoiceForm.value.bookCode.trim(),
-    status: editingInvoice?.status ?? "Concept",
+    status: invoiceDisplayStatus(
+      editingInvoice?.statusCode ?? "draft",
+      dueDateIso,
+    ),
     statusCode: editingInvoice?.statusCode ?? "draft",
     isReconstructed: editingInvoice?.isReconstructed ?? false,
     paymentDate: editingInvoice?.paymentDate ?? "",
@@ -1548,8 +1545,7 @@ async function addJournalEntry() {
       return;
     }
     if (rate > 0 && !vatAccount.value) {
-      journalFormError.value =
-        "Stel eerst de btw-verzamelrekening in bij de boekhoudinstellingen.";
+      journalFormError.value = "De actieve grootboekrekening BTWX ontbreekt.";
       return;
     }
     if (rate > 0 && [journalForm.value.debitAccount, journalForm.value.creditAccount].includes(vatAccount.value.code)) {
@@ -1814,6 +1810,67 @@ async function addJournalEntry() {
   );
 }
 
+async function closeVatQuarter(report) {
+  if (vatCloseSaving.value) return;
+  vatCloseSaving.value = true;
+  try {
+    const closing = createVatQuarterClosingJournal(report);
+    if (
+      ledgerEntries.value.some(
+        (entry) => entry.number.toLowerCase() === closing.number.toLowerCase(),
+      )
+    ) {
+      throw new Error(`${report.quarterLabel} is al afgesloten.`);
+    }
+    const saved = await apiRequest("/journaalposten", {
+      method: "POST",
+      body: JSON.stringify({
+        boekdatum: closing.date,
+        boeknummer: closing.number,
+        boekcode: null,
+        omschrijving: closing.description,
+        referentie: closing.reference,
+        regels: closing.lines.map((line) => ({
+          rekeningcode: line.account,
+          externe_id: null,
+          omschrijving: line.description,
+          debet_bedrag: line.debit,
+          credit_bedrag: line.credit,
+          btw_percentage: line.vatRate,
+          btw_bedrag: null,
+        })),
+      }),
+    });
+    ledgerEntries.value.unshift({
+      id: saved.id,
+      number: saved.boeknummer ?? closing.number,
+      code: saved.boekcode ?? null,
+      sequence: saved.regelnummer ?? null,
+      date: closing.date,
+      description: closing.description,
+      reference: closing.reference,
+      vatRate: 0,
+      amountIncludesVat: false,
+      entryMode: "journal",
+      lines: closing.lines.map((line) => ({
+        ...line,
+        externalId: "",
+        vatAmount: null,
+      })),
+    });
+    const rounding = Math.abs(report.vatSettlementDifferenceCents);
+    notify(
+      rounding
+        ? `Btw-afsluiting ${report.quarterLabel} geboekt; ${money(rounding / 100)} afrondingsverschil op VSCH.`
+        : `Btw-afsluiting ${report.quarterLabel} geboekt.`,
+    );
+  } catch (error) {
+    notify(`Btw-afsluiting mislukt: ${error.message}`);
+  } finally {
+    vatCloseSaving.value = false;
+  }
+}
+
 async function loadBankImportEntries() {
   bankImportLoading.value = true;
   try {
@@ -1917,7 +1974,7 @@ async function unlinkBankInvoicePayment(transaction) {
       );
       if (invoice) {
         invoice.statusCode = saved.status;
-        invoice.status = invoiceStatusLabels[saved.status] ?? "Openstaand";
+        invoice.status = invoiceDisplayStatus(saved.status, invoice.dueIso);
         invoice.paymentDate = "";
       }
     } else {
@@ -1934,6 +1991,58 @@ async function unlinkBankInvoicePayment(transaction) {
     notify(`De betaling van factuur ${saved.factuurnummer} is ontkoppeld.${differenceNotice}`);
   } catch (error) {
     notify(`Betaling ontkoppelen mislukt: ${error.message}`);
+  }
+}
+
+async function confirmBankInvoiceAllocation(transaction, invoiceIds, writeOffDifference) {
+  try {
+    const saved = await apiRequest(`/banktransacties/${transaction.id}/factuurverdeling`, {
+      method: "POST",
+      body: JSON.stringify({
+        factuur_ids: invoiceIds,
+        verschil_afboeken: writeOffDifference,
+      }),
+    });
+    syncBankPaymentJournalLines(transaction, saved);
+    for (const item of saved.facturen) {
+      const invoice = invoices.value.find((entry) => String(entry.id) === String(item.id));
+      if (invoice) {
+        invoice.statusCode = "paid";
+        invoice.status = "Betaald";
+        invoice.paymentDate = String(saved.betaaldatum).slice(0, 10);
+      }
+    }
+    await loadBankImportEntries();
+    notify(bankImportLoadError.value
+      ? "Betalingen gekoppeld, maar de bankregels konden niet worden vernieuwd."
+      : `${saved.facturen.length} factuur(en) als betaald gekoppeld.`);
+    return true;
+  } catch (error) {
+    notify(`Betaling verdelen mislukt: ${error.message}`);
+    return false;
+  }
+}
+
+async function unlinkBankInvoiceAllocation(transaction) {
+  try {
+    const saved = await apiRequest(`/banktransacties/${transaction.id}/factuurverdeling`, {
+      method: "DELETE",
+    });
+    syncBankPaymentJournalLines(transaction, saved);
+    for (const item of saved.facturen) {
+      const invoice = invoices.value.find((entry) => String(entry.id) === String(item.id));
+      if (invoice) {
+        invoice.statusCode = item.status;
+        invoice.status = invoiceDisplayStatus(item.status, invoice.dueIso);
+        invoice.paymentDate = "";
+      }
+    }
+    await loadBankImportEntries();
+    notify(bankImportLoadError.value
+      ? "Betalingen ontkoppeld, maar de bankregels konden niet worden vernieuwd."
+      : "De factuurbetalingen zijn ontkoppeld.");
+  } catch (error) {
+    notify(`Betalingen ontkoppelen mislukt: ${error.message}`);
   }
 }
 
@@ -2580,6 +2689,50 @@ async function getPurchaseInvoice(id) {
   return apiRequest(`/inkoopfacturen/${id}`);
 }
 
+async function getInvoiceSettlements(type, id) {
+  const path = type === "verkoop" ? "facturen" : "inkoopfacturen";
+  return apiRequest(`/${path}/${id}/afboekingen`);
+}
+
+function updateInvoiceSettlementState(type, id, saved) {
+  if (type === "verkoop") {
+    const invoice = invoices.value.find((item) => String(item.id) === String(id));
+    if (invoice && saved.status) {
+      invoice.statusCode = saved.status;
+      invoice.status = invoiceDisplayStatus(saved.status, invoice.dueIso);
+      invoice.paymentDate = saved.betaaldatum ?? "";
+      invoice.hasJournalSettlements = Boolean(saved.heeft_journaalafboekingen);
+    }
+  } else {
+    const invoice = purchaseInvoices.value.find((item) => String(item.id) === String(id));
+    if (invoice) {
+      invoice.betaaldatum = saved.betaaldatum ?? null;
+      invoice.hasJournalSettlements = Boolean(saved.heeft_journaalafboekingen);
+    }
+  }
+}
+
+async function addInvoiceSettlement(type, id, settlement) {
+  const path = type === "verkoop" ? "facturen" : "inkoopfacturen";
+  const saved = await apiRequest(`/${path}/${id}/afboekingen`, {
+    method: "POST",
+    body: JSON.stringify(settlement),
+  });
+  updateInvoiceSettlementState(type, id, saved);
+  notify("De journaalpost is aan de factuurafboeking gekoppeld.");
+  return saved;
+}
+
+async function removeInvoiceSettlement(type, id, settlementId) {
+  const path = type === "verkoop" ? "facturen" : "inkoopfacturen";
+  const saved = await apiRequest(`/${path}/${id}/afboekingen/${settlementId}`, {
+    method: "DELETE",
+  });
+  updateInvoiceSettlementState(type, id, saved);
+  notify("De journaalpost is van de factuurafboeking ontkoppeld.");
+  return saved;
+}
+
 async function addPurchaseInvoice(invoice, id = null) {
   if (!supplierLedgerAccount.value) {
     throw new Error("Er is geen crediteurenrekening ingesteld in het grootboek.");
@@ -2704,11 +2857,15 @@ onMounted(async () => {
         dueIso: invoice.vervaldatum?.slice(0, 10) ?? null,
         due: invoice.vervaldatum ? shortDate(invoice.vervaldatum.slice(0, 10)) : "",
         amount: invoice.totaal,
-        status: invoiceStatusLabels[invoice.status] || "Concept",
+        status: invoiceDisplayStatus(
+          invoice.status,
+          invoice.vervaldatum?.slice(0, 10),
+        ),
         statusCode: invoice.status,
         isReconstructed: Boolean(invoice.gereconstrueerd),
         journalEntryId: invoice.journaalpost_id,
         paymentDate: invoice.betaaldatum?.slice(0, 10) ?? "",
+        hasJournalSettlements: Boolean(invoice.heeft_journaalafboekingen),
       }));
     }
 
@@ -2775,16 +2932,22 @@ onMounted(async () => {
       if (posting) ledgerEntries.value.push(posting);
     }
   } catch (error) {
+    startDataLoadError.value = error.message;
     console.warn("Databasegegevens konden niet worden geladen:", error.message);
     if (accountRoleSettingsLoading.value) {
       accountRoleSettings.value = suggestedAccountRoleSettings();
       accountRoleSettingsLoadError.value = error.message;
       accountRoleSettingsLoading.value = false;
     }
+  } finally {
+    startDataLoading.value = false;
   }
 
   try {
-    purchaseInvoices.value = await apiRequest("/inkoopfacturen");
+    purchaseInvoices.value = (await apiRequest("/inkoopfacturen")).map((invoice) => ({
+      ...invoice,
+      hasJournalSettlements: Boolean(invoice.heeft_journaalafboekingen),
+    }));
   } catch (error) {
     purchaseInvoicesLoadError.value = error.message;
     console.warn("Inkoopfacturen konden niet worden geladen:", error.message);
@@ -2844,6 +3007,7 @@ provide("bookkeeping", {
   bankImportEntries,
   bankImportLoadError,
   bankImportLoading,
+  vatCloseSaving,
   toast,
   toastTimer,
   invoiceFormError,
@@ -2855,6 +3019,8 @@ provide("bookkeeping", {
   invoiceGrossTotal,
   todayLabel,
   invoices,
+  startDataLoading,
+  startDataLoadError,
   platformCommissionRates,
   platformTourBookingLoadError,
   loadPlatformTourData,
@@ -2862,6 +3028,9 @@ provide("bookkeeping", {
   purchaseInvoices,
   purchaseInvoicesLoadError,
   getPurchaseInvoice,
+  getInvoiceSettlements,
+  addInvoiceSettlement,
+  removeInvoiceSettlement,
   addPurchaseInvoice,
   removePurchaseInvoice,
   transactions,
@@ -2943,10 +3112,13 @@ provide("bookkeeping", {
   removeJournalEntry,
   resetJournalForm,
   addJournalEntry,
+  closeVatQuarter,
   importBankXml,
   bookBankTransaction,
   confirmBankInvoicePayment,
   unlinkBankInvoicePayment,
+  confirmBankInvoiceAllocation,
+  unlinkBankInvoiceAllocation,
   navigateToBankTransaction,
   navigateToInvoice,
   returnToTransactions,
@@ -2970,7 +3142,7 @@ provide("bookkeeping", {
           class="brand-mark text-(--color-surface) flex h-9 w-9 items-center justify-center rounded-xl bg-[#1f4539]">
           <Wallet :size="19" :stroke-width="1.8" />
         </span>
-        <span class="text-[19px] font-semibold tracking-[-0.7px]"
+        <span class="text-2xl font-semibold tracking-[-0.7px]"
           >HoudBoek<span class="text-(--color-surface)">.</span></span
         >
       </a>
@@ -2984,22 +3156,13 @@ provide("bookkeeping", {
 
       <button
         class="company-switch hover:bg-(--color-hover) mx-4 mt-8 flex items-center gap-3 rounded-xl border border-slate-200 px-3 py-3 text-left">
-        <span
-          class="flex h-9 w-9 items-center justify-center rounded-lg bg-[#edf4ee] text-xs font-semibold text-[#456752]"
-          >{{ companyInitials }}</span
-        >
-        <span class="min-w-0 flex-1">
+        <span class="min-w-0 flex-1 text-center">
           <span class="block truncate text-xl font-semibold"
             >{{ companyDetails.bedrijfsnaam || "Mijn boekhouding" }}</span
           >
-
         </span>
       </button>
 
-      <div
-        class="text-(--color-surface) px-6 pb-2 pt-8 text-xl font-semibold uppercase tracking-[1.4px]">
-        Werkruimte
-      </div>
       <nav class="space-y-1 px-3">
         <button
           v-for="item in navItems"
@@ -3055,26 +3218,6 @@ provide("bookkeeping", {
           <p class="text-(--color-surface) mt-1 text-xs leading-[1.55]">
             Alles op één plek. Zonder gedoe.
           </p>
-          <button
-            class="mt-3 text-xs font-semibold text-[#456752]"
-            @click="notify('Je gebruikt de Houdboek demo.')">
-            Ontdek Houdboek <ArrowRight :size="12" class="ml-1 inline" />
-          </button>
-        </div>
-        <div class="mt-4 flex items-center gap-3 px-2">
-          <span
-            class="flex h-8 w-8 items-center justify-center rounded-full bg-[#ece7df] text-xs font-semibold text-[#665d52]"
-            >JD</span
-          >
-          <span class="min-w-0 flex-1">
-            <span class="block text-xs font-semibold">{{
-              companyDetails.bedrijfsnaam || "Bedrijfsnaam"
-            }}</span>
-            <span class="text-(--color-surface) block text-xs"
-              >j***@voorbeeld.nl</span
-            >
-          </span>
-          <MoreHorizontal :size="17" class="text-(--color-surface)" />
         </div>
       </div>
     </aside>

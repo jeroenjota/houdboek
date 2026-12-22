@@ -6,6 +6,7 @@ import CreatePurchaseInvoiceModal from "../components/CreatePurchaseInvoiceModal
 import CreatePlatformTourBookingModal from "../components/CreatePlatformTourBookingModal.vue";
 import InvoicePreviewModal from "../components/InvoicePreviewModal.vue";
 import { invoiceDueDate } from "../invoiceDueDate.mjs";
+import { invoiceDisplayStatus } from "../invoiceStatus.mjs";
 import {
   Check,
   ChevronLeft,
@@ -46,6 +47,11 @@ const {
 } = inject("bookkeeping");
 
 const invoiceType = ref("verkoop");
+const purchaseInvoiceStatus = (invoice) =>
+  invoiceDisplayStatus(
+    invoice.betaaldatum ? "paid" : "open",
+    invoice.vervaldatum?.slice(0, 10),
+  );
 const showPurchaseModal = ref(false);
 const showPlatformTourBookingModal = ref(false);
 const editingPurchaseInvoice = ref(null);
@@ -257,7 +263,7 @@ const openInvoiceCount = computed(
               <th>VERVALDATUM</th>
               <th>BEDRAG</th>
               <th>STATUS</th>
-              <th></th>
+              <th class="text-right">Acties</th>
             </tr>
           </thead>
           <tbody>
@@ -267,9 +273,6 @@ const openInvoiceCount = computed(
               class="table-row">
               <td class="text-(--color-primary) font-medium">
                 {{ invoice.number }}
-                <!-- <span
-                class="mt-0.5 block text-xs font-normal text-slate-500"
-                >{{ invoice.description }}</span -->
               </td>
               <td>
                 <span class="flex items-center gap-2"
@@ -311,9 +314,8 @@ const openInvoiceCount = computed(
                   <button
                     v-else-if="invoice.lines?.length && !invoice.isPlatformBooking"
                     class="table-action"
-                    :disabled="invoice.status === 'Betaald'"
                     :aria-label="`Factuur ${invoice.number} aanpassen`"
-                    :title="invoice.status === 'Betaald' ? 'Ontkoppel eerst de betaling op de Bankpagina' : 'Factuur financieel aanpassen'"
+                    :title="invoice.status === 'Betaald' ? 'Factuur en afboekingen bekijken' : 'Factuur aanpassen'"
                     @click="editInvoice(invoice.number)">
                     <Pencil :size="13" />
                   </button>
@@ -428,16 +430,18 @@ const openInvoiceCount = computed(
               <td>
                 <span
                   class="status-pill"
-                  :class="invoice.betaaldatum ? 'pill-betaald' : 'pill-openstaand'">
-                  {{ invoice.betaaldatum ? "Betaald" : "Openstaand" }}
+                  :class="`pill-${statusClass(purchaseInvoiceStatus(invoice))}`">
+                  <i
+                    class="status-dot"
+                    :class="`status-${statusClass(purchaseInvoiceStatus(invoice))}`"></i>
+                  {{ purchaseInvoiceStatus(invoice) }}
                 </span>
               </td>
               <td class="text-right">
                 <button
                   class="table-action"
-                  :disabled="!!invoice.betaaldatum"
                   :aria-label="`Inkoopfactuur ${invoice.factuurnummer} aanpassen`"
-                  :title="invoice.betaaldatum ? 'Ontkoppel eerst de betaling op de Bankpagina' : 'Inkoopfactuur aanpassen'"
+                  :title="invoice.betaaldatum ? 'Inkoopfactuur en afboekingen bekijken' : 'Inkoopfactuur aanpassen'"
                   @click="editPurchaseInvoice(invoice)">
                   <Pencil :size="13" />
                 </button>

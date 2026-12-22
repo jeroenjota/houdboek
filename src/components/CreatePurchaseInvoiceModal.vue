@@ -2,11 +2,15 @@
 import { computed, inject, ref, watch } from "vue";
 import { Plus, Trash2, X } from "@lucide/vue";
 import { applyLedgerVatDefault } from "../ledgerVatDefault.mjs";
+import { nextPurchaseBookCode } from "../purchaseBookCode.mjs";
+import InvoiceSettlements from "./InvoiceSettlements.vue";
 
 const props = defineProps({ open: Boolean, invoice: { type: Object, default: null } });
 const emit = defineEmits(["close"]);
-const { externen, ledgerAccounts, accountRoleSettings, getPurchaseInvoice, addPurchaseInvoice, money } =
-  inject("bookkeeping");
+const {
+  externen, ledgerAccounts, ledgerEntries, accountRoleSettings,
+  startDataLoading, startDataLoadError, getPurchaseInvoice, addPurchaseInvoice, money,
+} = inject("bookkeeping");
 const suppliers = computed(() =>
   externen.value.filter((party) =>
     ["leverancier", "beide"].includes(party.relatietype),
@@ -16,7 +20,7 @@ const expenseAccounts = computed(() =>
   ledgerAccounts.filter((account) =>
     account.normalSide === "debit" &&
     !account.externalRequired &&
-    String(account.id) !== accountRoleSettings.value.inputVatAccountId &&
+    account.code !== "BTWX" &&
     String(account.id) !== accountRoleSettings.value.bankAccountId,
   ),
 );
@@ -29,6 +33,8 @@ const error = ref("");
 const saving = ref(false);
 const loading = ref(false);
 const loadFailed = ref(false);
+const bookCodeMessage = ref("");
+let bookCodePending = false;
 let loadVersion = 0;
 const totals = computed(() => {
   const amounts = (form.value.lines ?? []).map((line) => {
@@ -42,7 +48,10 @@ const totals = computed(() => {
 
 watch(() => props.open, async (open) => {
   const version = ++loadVersion;
-  if (!open) return;
+  if (!open) {
+    bookCodePending = false;
+    return;
+  }
   const today = new Date();
   const localDate = (date) =>
     `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -58,6 +67,9 @@ watch(() => props.open, async (open) => {
   };
   error.value = "";
   loadFailed.value = false;
+  bookCodeMessage.value = "";
+  bookCodePending = !props.invoice;
+  suggestBookCode();
   loading.value = Boolean(props.invoice);
   if (props.invoice) {
     try {
@@ -85,6 +97,20 @@ watch(() => props.open, async (open) => {
     }
   }
 });
+
+function suggestBookCode() {
+  if (!bookCodePending || startDataLoading.value) return;
+  bookCodePending = false;
+  if (startDataLoadError.value) {
+    bookCodeMessage.value = "De transacties konden niet worden geladen. Vul de boekcode zelf in.";
+    return;
+  }
+  const code = nextPurchaseBookCode(ledgerEntries.value);
+  if (code) form.value.bookCode = code;
+  else bookCodeMessage.value = "Er is geen volgende C-boekcode beschikbaar. Vul de boekcode zelf in.";
+}
+
+watch(startDataLoading, suggestBookCode);
 
 async function save() {
   if (saving.value) return;
@@ -134,7 +160,8 @@ async function save() {
             <input v-model.trim="form.number" class="form-input" maxlength="100" :readonly="!!invoice" required />
           </label>
           <label class="form-label">Boekcode
-            <input v-model.trim="form.bookCode" class="form-input" maxlength="3" placeholder="Bijv. D01" />
+            <input v-model.trim="form.bookCode" class="form-input" maxlength="3" placeholder="Bijv. C01" @input="bookCodePending = false" />
+            <span v-if="bookCodeMessage" class="text-xs">{{ bookCodeMessage }}</span>
           </label>
           <label class="form-label">Factuurdatum
             <input v-model="form.date" class="form-input" type="date" required />
@@ -168,10 +195,17 @@ async function save() {
           <button type="button" class="flex items-center gap-1 text-xs font-semibold" @click="form.lines.push(newLine())"><Plus :size="14" /> Regel toevoegen</button>
         </fieldset>
         <p class="text-right text-sm">Netto {{ money(totals.net) }} · Btw {{ money(totals.vat) }} · <strong>Totaal {{ money(totals.gross) }}</strong></p>
+        <InvoiceSettlements
+          v-if="invoice?.id"
+          type="inkoop"
+          :invoice-id="invoice.id" />
+        <p v-if="invoice?.betaaldatum" class="text-xs text-slate-100">
+          Deze factuur is betaald. Financiële factuurgegevens kunnen niet worden aangepast.
+        </p>
         <p v-if="error" class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs text-[#a46e48]">{{ error }}</p>
         <div class="flex justify-end gap-2 border-t pt-4">
           <button type="button" class="h-9 rounded-lg border px-3 text-xs" :disabled="saving" @click="emit('close')">Annuleren</button>
-          <button type="submit" class="primary-button h-9 rounded-lg px-4 text-xs" :disabled="saving">{{ saving ? "Opslaan..." : invoice ? "Bijwerken" : "Opslaan en boeken" }}</button>
+          <button type="submit" class="primary-button h-9 rounded-lg px-4 text-xs" :disabled="saving || !!invoice?.betaaldatum">{{ saving ? "Opslaan..." : invoice ? "Bijwerken" : "Opslaan en boeken" }}</button>
         </div>
       </form>
     </section>

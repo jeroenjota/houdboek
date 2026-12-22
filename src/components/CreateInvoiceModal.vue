@@ -1,6 +1,7 @@
 <script setup>
 import { computed, inject, ref } from "vue";
 import { FilePlus2, Plus, X } from "@lucide/vue";
+import InvoiceSettlements from "./InvoiceSettlements.vue";
 import {
   calculateInvoiceDiscount,
   calculateInvoiceLineAmounts,
@@ -32,6 +33,9 @@ const {
   invoiceFormError,
 } = inject("bookkeeping");
 
+const editingInvoice = computed(() =>
+  invoices.value.find((invoice) => invoice.number === editingInvoiceNumber.value),
+);
 const showDiscountForm = ref(false);
 const discountType = ref("percentage");
 const discountSourceIndex = ref("");
@@ -352,6 +356,13 @@ function addDiscountLine() {
             >
           </div>
         </div>
+        <InvoiceSettlements
+          v-if="editingInvoice?.id"
+          type="verkoop"
+          :invoice-id="editingInvoice.id" />
+        <p v-if="editingInvoice?.status === 'Betaald'" class="text-xs text-slate-100">
+          Deze factuur is betaald. Financiële factuurgegevens kunnen niet worden aangepast.
+        </p>
         <section
           v-if="showDiscountForm"
           class="bg-(--color-table-background) border-(--color-border) grid grid-cols-1 gap-3 rounded-lg border p-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -428,7 +439,9 @@ function addDiscountLine() {
           </button>
           <button
             type="submit"
-            class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold">
+            class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold"
+            :disabled="editingInvoice?.status === 'Betaald'"
+            :title="editingInvoice?.status === 'Betaald' ? 'Financiële wijzigingen zijn geblokkeerd voor betaalde facturen' : ''">
             <Plus :size="14" />
             {{
               editingInvoiceNumber

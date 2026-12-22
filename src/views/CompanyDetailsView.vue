@@ -31,9 +31,16 @@ const accountRoleSettingsSaving = ref(false);
 const readingLogo = ref(false);
 const formError = ref("");
 const accountRoleSettingsError = ref("");
-const vatSettingsMismatch = computed(() =>
-  accountRoleSettings.value.inputVatAccountId !== accountRoleSettings.value.outputVatAccountId,
-);
+const vatSettingsMismatch = computed(() => {
+  const { inputVatAccountId, outputVatAccountId, configured } =
+    accountRoleSettings.value;
+  const accountForId = (id) =>
+    ledgerAccounts.find((account) => String(account.id) === String(id));
+  const hasVatSetting = Boolean(inputVatAccountId || outputVatAccountId);
+  return inputVatAccountId !== outputVatAccountId ||
+    (hasVatSetting && accountForId(inputVatAccountId)?.code !== "BTWX") ||
+    (configured && !hasVatSetting);
+});
 
 watch(
   companyDetails,
@@ -401,7 +408,7 @@ async function saveAccountRoleSettings() {
           <select v-model="accountRoleForm.vatAccountId" class="form-input">
             <option value="">Niet ingesteld</option>
             <option
-              v-for="account in ledgerAccounts.filter((item) => item.category === 'BALANS' && !item.externalRequired)"
+              v-for="account in ledgerAccounts.filter((item) => item.code === 'BTWX' && item.category === 'BALANS' && !item.externalRequired)"
               :key="account.id"
               :value="String(account.id)">
               {{ account.code }} — {{ account.name }}
@@ -410,11 +417,11 @@ async function saveAccountRoleSettings() {
         </label>
       </div>
       <p v-if="vatSettingsMismatch" class="text-xs text-[#a46e48]">
-        De bestaande btw-rekeningen verschillen. Kies en bewaar één btw-verzamelrekening.
+        Gebruik BTWX als btw-verzamelrekening voor inkoop en verkoop.
       </p>
       <p class="text-xs">
-        Btw op inkoop en verkoop wordt op de verzamelrekening geboekt.
-        De overboeking naar BTWV gebeurt handmatig.
+        Btw op inkoop en verkoop wordt op BTWX geboekt. Gebruik BTWV alleen voor
+        de handmatige kwartaalafsluiting.
       </p>
 
       <fieldset>

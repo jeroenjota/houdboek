@@ -297,7 +297,7 @@ function buildSourceLines(row, accounts, externals) {
   const taxCents = Math.abs(postedValue);
   const taxableCents = Math.abs(taxableValue);
   const postedToDebit = postedValue > 0;
-  const vatAccountCode = codeMatch[1] === "I" ? "BTWX" : "BTWV";
+  const vatAccountCode = "BTWX";
   const vatAccount = accounts.get(vatAccountCode);
   if (!vatAccount) throw new Error(`Btw-rekening ${vatAccountCode} bestaat niet of is inactief.`);
   const baseVatAmount = -postedValue;

@@ -312,13 +312,11 @@ async function prepareSalesPosting(connection, invoice) {
     );
     vatAccount = accounts[0];
     if (!Number.isSafeInteger(vatId) || vatId < 1 || !vatAccount ||
+        vatAccount.rekeningcode !== "BTWX" ||
         vatAccount.categorie !== "BALANS" || vatAccount.externe_verplicht ||
         vatId === debtorId || salesLines.some((line) => line.accountId === vatId) ||
-        !settings[0] ||
-        !((Number(settings[0].af_te_dragen_rekening_id) === vatId &&
-           Number(settings[0].voorbelasting_rekening_id) === vatId) ||
-          (!settings[0].geconfigureerd && vatAccount.rekeningcode === "BTWX"))) {
-      throw new InvoicePostingError("Controleer de btw-verzamelrekening in de boekhoudinstellingen.");
+        !settings[0]) {
+      throw new InvoicePostingError("De actieve grootboekrekening BTWX ontbreekt of is ongeldig.");
     }
   }
   return {
@@ -417,7 +415,413 @@ app.get("/api/banktransacties", asyncRoute(async (_req, res) => {
           UPPER(REPLACE(COALESCE(bank.tegenpartij_rekeningnummer, ''), ' ', ''))
      ORDER BY bank.boekdatum DESC, bank.id DESC`,
   );
+  const allocationGroupsExist = await tableExists(pool, "bank_factuurverdelingen");
+  const allocationLinesExist = await tableExists(pool, "bank_factuurverdeling_facturen");
+  if (allocationGroupsExist !== allocationLinesExist) {
+    return res.status(503).json({ fout: "Migratie 024 voor verdeelde factuurbetalingen is onvolledig." });
+  }
+  const allocationAvailable = allocationGroupsExist && allocationLinesExist;
+  if (allocationAvailable) {
+    const [allocations] = await pool.query(
+      `SELECT g.banktransactie_id, f.factuurnummer
+       FROM bank_factuurverdelingen g
+       LEFT JOIN bank_factuurverdeling_facturen v ON v.banktransactie_id = g.banktransactie_id
+       LEFT JOIN facturen f ON f.id = v.factuur_id
+       ORDER BY f.factuurnummer`,
+    );
+    const byBank = new Map();
+    for (const allocation of allocations) {
+      const key = String(allocation.banktransactie_id);
+      if (!byBank.has(key)) byBank.set(key, []);
+      if (allocation.factuurnummer) byBank.get(key).push(allocation.factuurnummer);
+    }
+    for (const row of rows) {
+      row.verdeling_actief = byBank.has(String(row.id));
+      row.verdeling_facturen = byBank.get(String(row.id)) ?? [];
+    }
+  }
+  for (const row of rows) row.verdeling_beschikbaar = allocationAvailable;
   res.json(rows);
+}));
+
+async function bankHasInvoiceAllocation(connection, bankId) {
+  if (!await tableExists(connection, "bank_factuurverdelingen")) return false;
+  const [rows] = await connection.query(
+    "SELECT banktransactie_id FROM bank_factuurverdelingen WHERE banktransactie_id = ?",
+    [bankId],
+  );
+  return rows.length > 0;
+}
+
+async function paymentJournalLines(connection, postingId) {
+  const [lines] = await connection.query(
+    `SELECT gr.rekeningcode, jr.debet_bedrag, jr.credit_bedrag,
+            jr.externe_id, jr.omschrijving, jr.btw_percentage, jr.btw_bedrag
+     FROM journaalregels jr
+     JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+     WHERE jr.journaalpost_id = ? ORDER BY jr.regelnummer`,
+    [postingId],
+  );
+  return lines;
+}
+
+app.post("/api/banktransacties/:id/factuurverdeling", asyncRoute(async (req, res) => {
+  const bankId = Number(req.params.id);
+  const ids = req.body?.factuur_ids;
+  if (!Number.isSafeInteger(bankId) || bankId < 1 ||
+      !Array.isArray(ids) || !ids.length || ids.length > 100 ||
+      ids.some((id) => !Number.isSafeInteger(id) || id < 1) ||
+      new Set(ids).size !== ids.length ||
+      typeof req.body?.verschil_afboeken !== "boolean") {
+    return res.status(400).json({ fout: "Selecteer geldige, verschillende verkoopfacturen." });
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    if (!await tableExists(connection, "bank_factuurverdelingen") ||
+        !await tableExists(connection, "bank_factuurverdeling_facturen")) {
+      await connection.rollback();
+      return res.status(503).json({ fout: "Voer eerst migratie 024 voor verdeelde factuurbetalingen uit." });
+    }
+    const [bankRows] = await connection.query(
+      `SELECT id, boekdatum, bedrag, status, journaalpost_id, grootboekrekening_code,
+              tegenpartij_externe_id, tegenpartij_rekeningnummer,
+              verkoopfactuur_id, inkoopfactuur_id
+       FROM banktransacties WHERE id = ? FOR UPDATE`,
+      [bankId],
+    );
+    const bank = bankRows[0];
+    if (!bank) {
+      await connection.rollback();
+      return res.status(404).json({ fout: "Banktransactie niet gevonden." });
+    }
+    if (bank.status !== "geboekt" || !bank.journaalpost_id ||
+        bank.verkoopfactuur_id || bank.inkoopfactuur_id ||
+        await bankHasInvoiceAllocation(connection, bankId)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Boek de banktransactie eerst en controleer of deze nog niet is gekoppeld." });
+    }
+    const bankCents = amountToCents(bank.bedrag);
+    if (bankCents === null || bankCents <= 0) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Een factuurverdeling is alleen mogelijk voor een positieve bankontvangst." });
+    }
+    const [otherSources] = await connection.query(
+      `SELECT id FROM facturen WHERE journaalpost_id = ?
+       UNION ALL SELECT id FROM inkoopfacturen WHERE journaalpost_id = ?
+       UNION ALL SELECT id FROM banktransacties WHERE journaalpost_id = ? AND id <> ?`,
+      [bank.journaalpost_id, bank.journaalpost_id, bank.journaalpost_id, bankId],
+    );
+    if (otherSources.length || await isPlatformTourPosting(connection, bank.journaalpost_id)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De bankjournaalpost is ook aan een andere bron gekoppeld en kan niet veilig worden verdeeld." });
+    }
+    const sortedIds = [...ids].sort((a, b) => a - b);
+    const [invoices] = await connection.query(
+      `SELECT id, factuurnummer, klant_id, totaal, status, journaalpost_id, betaaldatum
+       FROM facturen WHERE id IN (?) ORDER BY id FOR UPDATE`,
+      [sortedIds],
+    );
+    const externalId = invoices[0]?.klant_id;
+    if (invoices.length !== ids.length || !externalId ||
+        invoices.some((invoice) =>
+          String(invoice.klant_id) !== String(externalId) ||
+          !invoice.journaalpost_id || invoice.betaaldatum !== null ||
+          ["paid", "cancelled", "unknown"].includes(invoice.status) ||
+          amountToCents(invoice.totaal) === null || amountToCents(invoice.totaal) <= 0
+        )) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Kies openstaande, positief geboekte facturen van dezelfde debiteur." });
+    }
+    for (const invoice of invoices) {
+      if (await invoiceHasJournalSettlements(connection, "verkoop", invoice.id)) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "Ontkoppel eerst de bestaande journaalpostafboekingen voordat je een bankbetaling verdeelt." });
+      }
+    }
+    let bankExternalId = bank.tegenpartij_externe_id;
+    if (!bankExternalId) {
+      const [postingExternals] = await connection.query(
+        "SELECT DISTINCT externe_id FROM journaalregels WHERE journaalpost_id = ? AND externe_id IS NOT NULL",
+        [bank.journaalpost_id],
+      );
+      if (postingExternals.length === 1) bankExternalId = postingExternals[0].externe_id;
+    }
+    if (!bankExternalId && bank.tegenpartij_rekeningnummer) {
+      const [matches] = await connection.query(
+        "SELECT id FROM externen WHERE actief = 1 AND UPPER(REPLACE(rekeningnummer, ' ', '')) = ?",
+        [normalizeIban(bank.tegenpartij_rekeningnummer)],
+      );
+      if (matches.length === 1) bankExternalId = matches[0].id;
+    }
+    if (String(bankExternalId) !== String(externalId)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Koppel de banktegenpartij eerst aan de debiteur van de geselecteerde facturen." });
+    }
+    const [[posting]] = await connection.query(
+      "SELECT referentie FROM journaalposten WHERE id = ? FOR UPDATE",
+      [bank.journaalpost_id],
+    );
+    if (!posting) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De bankjournaalpost ontbreekt." });
+    }
+    if (posting.referentie) {
+      const [referencedInvoices] = await connection.query(
+        "SELECT id FROM facturen WHERE factuurnummer IN (?)",
+        [referenceCandidates(posting.referentie)],
+      );
+      if (referencedInvoices.some((invoice) => !ids.includes(Number(invoice.id)))) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "De bankboeking verwijst naar een andere factuur; controleer de bestaande verwijzing." });
+      }
+    }
+    const [otherBankReferences] = await connection.query(
+      `SELECT j.referentie FROM banktransacties b
+       JOIN journaalposten j ON j.id = b.journaalpost_id
+       WHERE b.id <> ? AND b.status = 'geboekt' AND j.referentie IS NOT NULL
+       FOR UPDATE`,
+      [bankId],
+    );
+    const selectedNumbers = new Set(invoices.map((invoice) =>
+      invoice.factuurnummer.toLocaleLowerCase("nl-NL"),
+    ));
+    if (otherBankReferences.some((row) =>
+      referenceCandidates(row.referentie).some((candidate) =>
+        selectedNumbers.has(candidate.toLocaleLowerCase("nl-NL")),
+      ))) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Een andere bankboeking verwijst al naar een geselecteerde factuur; controleer deze eerst." });
+    }
+    const totalCents = invoices.reduce((sum, invoice) => sum + amountToCents(invoice.totaal), 0);
+    const differenceCents = bankCents - totalCents;
+    if (!Number.isSafeInteger(totalCents) || Math.abs(differenceCents) > maxPaymentDifferenceCents ||
+        (differenceCents !== 0 && !req.body.verschil_afboeken)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Het factuurtotaal moet gelijk zijn aan de bankbetaling; bevestig een verschil van maximaal € 0,10 afzonderlijk." });
+    }
+    let debtorAccountId = null;
+    for (const invoice of invoices) {
+      const [lines] = await connection.query(
+        `SELECT jr.grootboekrekening_id, jr.debet_bedrag, jr.credit_bedrag
+         FROM journaalregels jr JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+         WHERE jr.journaalpost_id = ? AND jr.externe_id = ?
+           AND gr.categorie = 'BALANS' AND gr.normale_zijde = 'debit' AND gr.externe_verplicht = 1`,
+        [invoice.journaalpost_id, externalId],
+      );
+      const matches = lines.filter((line) =>
+        amountToCents(line.debet_bedrag) === amountToCents(invoice.totaal) &&
+        amountToCents(line.credit_bedrag) === 0,
+      );
+      if (matches.length !== 1 || (debtorAccountId !== null &&
+          String(matches[0].grootboekrekening_id) !== String(debtorAccountId))) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "De geselecteerde facturen hebben geen eenduidige gezamenlijke debiteurenrekening." });
+      }
+      debtorAccountId = matches[0].grootboekrekening_id;
+    }
+    const [postingLines] = await connection.query(
+      `SELECT jr.regelnummer, jr.grootboekrekening_id, jr.externe_id,
+              jr.debet_bedrag, jr.credit_bedrag, gr.rekeningcode
+       FROM journaalregels jr JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+       WHERE jr.journaalpost_id = ? ORDER BY jr.regelnummer FOR UPDATE`,
+      [bank.journaalpost_id],
+    );
+    const bankLines = postingLines.filter((line) =>
+      line.rekeningcode === bank.grootboekrekening_code &&
+      amountToCents(line.debet_bedrag) === bankCents &&
+      amountToCents(line.credit_bedrag) === 0 && line.externe_id === null,
+    );
+    const counterLines = postingLines.filter((line) =>
+      amountToCents(line.credit_bedrag) === bankCents &&
+      amountToCents(line.debet_bedrag) === 0 &&
+      ((line.rekeningcode === "X" && line.externe_id === null) ||
+        (String(line.grootboekrekening_id) === String(debtorAccountId) &&
+          String(line.externe_id) === String(externalId))),
+    );
+    if (postingLines.length !== 2 || bankLines.length !== 1 || counterLines.length !== 1) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De bankboeking is niet eenvoudig op bank en X of de juiste debiteur geboekt; controleer de journaalpost." });
+    }
+    const counter = counterLines[0];
+    let differenceLine = null;
+    if (differenceCents !== 0) {
+      const [accounts] = await connection.query(
+        "SELECT id, categorie, externe_verplicht FROM grootboekrekeningen WHERE rekeningcode = 'VSCH' AND actief = 1 FOR UPDATE",
+      );
+      if (accounts.length !== 1 || accounts[0].categorie !== "W&V" || accounts[0].externe_verplicht) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "De rekening VSCH ontbreekt of is niet geschikt." });
+      }
+      differenceLine = Math.max(...postingLines.map((line) => Number(line.regelnummer))) + 1;
+      if (differenceLine > 65535) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "Er is geen regelnummer beschikbaar voor het betalingsverschil." });
+      }
+      await connection.execute(
+        `INSERT INTO journaalregels (journaalpost_id, regelnummer, grootboekrekening_id, externe_id,
+          omschrijving, debet_bedrag, credit_bedrag, btw_percentage, btw_bedrag)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, 0, 0)`,
+        [bank.journaalpost_id, differenceLine, accounts[0].id,
+          paymentDifferenceLineDescription(bankId),
+          differenceCents < 0 ? -differenceCents / 100 : 0,
+          differenceCents > 0 ? differenceCents / 100 : 0],
+      );
+    }
+    await connection.execute(
+      `INSERT INTO bank_factuurverdelingen
+       (banktransactie_id, journaalpost_id, tegenregel_nummer, oorspronkelijke_rekening_id,
+        oorspronkelijke_externe_id, oorspronkelijk_credit, debiteurenrekening_id,
+        externe_id, factuurtotaal, verschil, verschil_regelnummer)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [bankId, bank.journaalpost_id, counter.regelnummer, counter.grootboekrekening_id,
+        counter.externe_id, counter.credit_bedrag, debtorAccountId, externalId,
+        totalCents / 100, differenceCents / 100, differenceLine],
+    );
+    await connection.execute(
+      `UPDATE journaalregels SET grootboekrekening_id = ?, externe_id = ?, credit_bedrag = ?
+       WHERE journaalpost_id = ? AND regelnummer = ?`,
+      [debtorAccountId, externalId, totalCents / 100, bank.journaalpost_id, counter.regelnummer],
+    );
+    for (const invoice of invoices) {
+      await connection.execute(
+        `INSERT INTO bank_factuurverdeling_facturen (banktransactie_id, factuur_id, status_vooraf, bedrag)
+         VALUES (?, ?, ?, ?)`,
+        [bankId, invoice.id, invoice.status, invoice.totaal],
+      );
+      await connection.execute(
+        "UPDATE facturen SET status = 'paid', betaaldatum = ? WHERE id = ?",
+        [bank.boekdatum, invoice.id],
+      );
+    }
+    const lines = await paymentJournalLines(connection, bank.journaalpost_id);
+    await connection.commit();
+    res.json({ facturen: invoices.map((invoice) => ({
+      id: invoice.id, factuurnummer: invoice.factuurnummer,
+    })), betaaldatum: bank.boekdatum, journaalpost_regels: lines });
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+app.delete("/api/banktransacties/:id/factuurverdeling", asyncRoute(async (req, res) => {
+  const bankId = Number(req.params.id);
+  if (!Number.isSafeInteger(bankId) || bankId < 1) {
+    return res.status(400).json({ fout: "Ongeldige bankregel." });
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    if (!await tableExists(connection, "bank_factuurverdelingen") ||
+        !await tableExists(connection, "bank_factuurverdeling_facturen")) {
+      await connection.rollback();
+      return res.status(503).json({ fout: "Migratie 024 voor verdeelde factuurbetalingen ontbreekt." });
+    }
+    const [bankRows] = await connection.query(
+      "SELECT status, journaalpost_id, bedrag, boekdatum, grootboekrekening_code FROM banktransacties WHERE id = ? FOR UPDATE",
+      [bankId],
+    );
+    const [groups] = await connection.query(
+      "SELECT * FROM bank_factuurverdelingen WHERE banktransactie_id = ? FOR UPDATE",
+      [bankId],
+    );
+    const bank = bankRows[0];
+    const group = groups[0];
+    if (!bank || !group || bank.status !== "geboekt" ||
+        String(bank.journaalpost_id) !== String(group.journaalpost_id) ||
+        amountToCents(bank.bedrag) !== amountToCents(group.oorspronkelijk_credit)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De bankbetaling of verdeling is gewijzigd; ontkoppelen is niet veilig." });
+    }
+    const [allocations] = await connection.query(
+      `SELECT v.factuur_id, v.status_vooraf, v.bedrag, f.factuurnummer,
+              f.status, f.totaal, f.klant_id, f.betaaldatum
+       FROM bank_factuurverdeling_facturen v
+       JOIN facturen f ON f.id = v.factuur_id
+       WHERE v.banktransactie_id = ? ORDER BY v.factuur_id FOR UPDATE`,
+      [bankId],
+    );
+    if (!allocations.length || allocations.some((invoice) =>
+      invoice.status !== "paid" || !invoice.betaaldatum ||
+      String(invoice.betaaldatum).slice(0, 10) !== String(bank.boekdatum).slice(0, 10) ||
+      !["draft", "sent", "open", "overdue"].includes(invoice.status_vooraf) ||
+      String(invoice.klant_id) !== String(group.externe_id) ||
+      amountToCents(invoice.totaal) !== amountToCents(invoice.bedrag)
+    ) || allocations.reduce((sum, invoice) => sum + amountToCents(invoice.bedrag), 0) !==
+      amountToCents(group.factuurtotaal)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Een gekoppelde factuur is gewijzigd; ontkoppelen is niet veilig." });
+    }
+    const [lines] = await connection.query(
+      `SELECT jr.regelnummer, jr.grootboekrekening_id, jr.externe_id,
+              jr.debet_bedrag, jr.credit_bedrag, jr.omschrijving, gr.rekeningcode
+       FROM journaalregels jr JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+       WHERE jr.journaalpost_id = ? ORDER BY jr.regelnummer FOR UPDATE`,
+      [group.journaalpost_id],
+    );
+    const counter = lines.find((line) => Number(line.regelnummer) === Number(group.tegenregel_nummer));
+    const bankLines = lines.filter((line) =>
+      line.rekeningcode === bank.grootboekrekening_code &&
+      line.externe_id === null &&
+      amountToCents(line.debet_bedrag) === amountToCents(bank.bedrag) &&
+      amountToCents(line.credit_bedrag) === 0,
+    );
+    const differenceCents = amountToCents(group.verschil);
+    const difference = lines.find((line) => Number(line.regelnummer) === Number(group.verschil_regelnummer));
+    if (bankLines.length !== 1 || !counter ||
+        String(counter.grootboekrekening_id) !== String(group.debiteurenrekening_id) ||
+        String(counter.externe_id) !== String(group.externe_id) ||
+        amountToCents(counter.debet_bedrag) !== 0 ||
+        amountToCents(counter.credit_bedrag) !== amountToCents(group.factuurtotaal) ||
+        differenceCents === null || Math.abs(differenceCents) > maxPaymentDifferenceCents ||
+        amountToCents(bank.bedrag) - amountToCents(group.factuurtotaal) !== differenceCents ||
+        (differenceCents === 0 && group.verschil_regelnummer !== null) ||
+        (differenceCents !== 0 && (!difference || difference.rekeningcode !== "VSCH" ||
+          difference.externe_id !== null ||
+          difference.omschrijving !== paymentDifferenceLineDescription(bankId) ||
+          amountToCents(difference.debet_bedrag) !== Math.max(-differenceCents, 0) ||
+          amountToCents(difference.credit_bedrag) !== Math.max(differenceCents, 0))) ||
+        lines.length !== (differenceCents === 0 ? 2 : 3)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De gekoppelde bankboeking is gewijzigd; ontkoppelen is niet veilig." });
+    }
+    await connection.execute(
+      `UPDATE journaalregels SET grootboekrekening_id = ?, externe_id = ?, credit_bedrag = ?
+       WHERE journaalpost_id = ? AND regelnummer = ?`,
+      [group.oorspronkelijke_rekening_id, group.oorspronkelijke_externe_id,
+        group.oorspronkelijk_credit, group.journaalpost_id, group.tegenregel_nummer],
+    );
+    if (differenceCents !== 0) {
+      await connection.execute(
+        "DELETE FROM journaalregels WHERE journaalpost_id = ? AND regelnummer = ?",
+        [group.journaalpost_id, group.verschil_regelnummer],
+      );
+    }
+    for (const invoice of allocations) {
+      await connection.execute(
+        "UPDATE facturen SET status = ?, betaaldatum = NULL WHERE id = ?",
+        [invoice.status_vooraf, invoice.factuur_id],
+      );
+    }
+    await connection.execute("DELETE FROM bank_factuurverdeling_facturen WHERE banktransactie_id = ?", [bankId]);
+    await connection.execute("DELETE FROM bank_factuurverdelingen WHERE banktransactie_id = ?", [bankId]);
+    const updatedLines = await paymentJournalLines(connection, group.journaalpost_id);
+    await connection.commit();
+    res.json({
+      facturen: allocations.map((invoice) => ({
+        id: invoice.factuur_id, factuurnummer: invoice.factuurnummer, status: invoice.status_vooraf,
+      })),
+      journaalpost_regels: updatedLines,
+    });
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }));
 
 app.post("/api/banktransacties/:id/factuurbetaling", asyncRoute(async (req, res) => {
@@ -450,7 +854,8 @@ app.post("/api/banktransacties/:id/factuurbetaling", asyncRoute(async (req, res)
       await connection.rollback();
       return res.status(409).json({ fout: "Boek de banktransactie eerst voordat je de betaling koppelt." });
     }
-    if (bank.verkoopfactuur_id || bank.inkoopfactuur_id) {
+    if (bank.verkoopfactuur_id || bank.inkoopfactuur_id ||
+        await bankHasInvoiceAllocation(connection, bankId)) {
       await connection.rollback();
       return res.status(409).json({ fout: "Deze banktransactie is al aan een factuur gekoppeld." });
     }
@@ -497,6 +902,10 @@ app.post("/api/banktransacties/:id/factuurbetaling", asyncRoute(async (req, res)
       return res.status(404).json({ fout: "Factuur niet gevonden." });
     }
     const invoice = invoiceRows[0];
+    if (await invoiceHasJournalSettlements(connection, invoiceType, invoiceId)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Ontkoppel eerst de bestaande journaalpostafboekingen voordat je een bankbetaling koppelt." });
+    }
     if (String(invoice.externe_id) !== String(externalId)) {
       await connection.rollback();
       return res.status(409).json({ fout: "De banktegenpartij hoort niet bij deze factuur." });
@@ -851,7 +1260,8 @@ app.patch("/api/banktransacties/:id/tegenrekening", asyncRoute(async (req, res) 
       await connection.rollback();
       return res.status(404).json({ fout: "Banktransactie niet gevonden." });
     }
-    if (bankRows[0].verkoopfactuur_id || bankRows[0].inkoopfactuur_id) {
+    if (bankRows[0].verkoopfactuur_id || bankRows[0].inkoopfactuur_id ||
+        await bankHasInvoiceAllocation(connection, bankId)) {
       await connection.rollback();
       return res.status(409).json({ fout: "Ontkoppel eerst de bevestigde factuurbetaling voordat je de tegenpartij wijzigt." });
     }
@@ -902,7 +1312,7 @@ app.post("/api/banktransacties/import", asyncRoute(async (req, res) => {
     const date = String(item?.boekdatum ?? "");
     const amount = Number(item?.bedrag);
     const currency = String(item?.valuta ?? "").toUpperCase();
-    const counterparty = String(item?.tegenpartij ?? "").trim() || "Tegenpartij onbekend";
+    const counterparty = String(item?.tegenpartij ?? "").trim() || "-";
     const counterpartyIban = normalizeIban(item?.tegenpartij_rekeningnummer);
     const description = String(item?.omschrijving ?? "").trim() || "Banktransactie";
     const parsedDate = new Date(`${date}T00:00:00Z`);
@@ -1314,7 +1724,7 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
   }
   if (inputVatAccountId !== outputVatAccountId) {
     return res.status(400).json({
-      fout: "Kies één btw-verzamelrekening voor inkoop en verkoop.",
+      fout: "Kies BTWX als btw-verzamelrekening voor inkoop en verkoop.",
     });
   }
   const selectedIds = [
@@ -1329,7 +1739,7 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
   }
   if (selectedIds.length) {
     const [accounts] = await pool.query(
-      `SELECT id, categorie, externe_verplicht FROM grootboekrekeningen
+      `SELECT id, rekeningcode, categorie, externe_verplicht FROM grootboekrekeningen
        WHERE actief = 1 AND id IN (${selectedIds.map(() => "?").join(", ")})`,
       selectedIds,
     );
@@ -1343,11 +1753,12 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
       !accounts.some(
         (account) =>
           Number(account.id) === inputVatAccountId &&
+          account.rekeningcode === "BTWX" &&
           account.categorie === "BALANS" && !account.externe_verplicht,
       )
     ) {
       return res.status(400).json({
-        fout: "De btw-verzamelrekening moet een actieve balansrekening zijn zonder verplichte externe.",
+        fout: "BTWX moet een actieve balansrekening zijn zonder verplichte externe.",
       });
     }
     if (
@@ -1424,6 +1835,18 @@ app.get("/api/startgegevens", asyncRoute(async (_req, res) => {
        JOIN externen e ON e.id = f.klant_id
        ORDER BY f.factuurdatum DESC, f.id DESC`,
     );
+    if (await tableExists(connection, "factuurjournaalafboekingen")) {
+      const [settlements] = await connection.query(
+        `SELECT factuur_id FROM factuurjournaalafboekingen
+         WHERE factuur_id IS NOT NULL GROUP BY factuur_id`,
+      );
+      const settledIds = new Set(settlements.map((row) => String(row.factuur_id)));
+      for (const invoice of facturen) {
+        invoice.heeft_journaalafboekingen = settledIds.has(String(invoice.id));
+      }
+    } else {
+      for (const invoice of facturen) invoice.heeft_journaalafboekingen = false;
+    }
     const [factuurregels] = await connection.query(
       `SELECT fr.*, gr.rekeningcode, gr.reknr
        FROM factuurregels fr
@@ -2000,6 +2423,18 @@ app.get("/api/inkoopfacturen", asyncRoute(async (_req, res) => {
      LEFT JOIN journaalposten j ON j.id = f.journaalpost_id
      ORDER BY f.factuurdatum DESC, f.id DESC`,
   );
+  if (await tableExists(pool, "factuurjournaalafboekingen")) {
+    const [settlements] = await pool.query(
+      `SELECT inkoopfactuur_id FROM factuurjournaalafboekingen
+       WHERE inkoopfactuur_id IS NOT NULL GROUP BY inkoopfactuur_id`,
+    );
+    const settledIds = new Set(settlements.map((row) => String(row.inkoopfactuur_id)));
+    for (const invoice of rows) {
+      invoice.heeft_journaalafboekingen = settledIds.has(String(invoice.id));
+    }
+  } else {
+    for (const invoice of rows) invoice.heeft_journaalafboekingen = false;
+  }
   res.json(rows);
 }));
 
@@ -2021,6 +2456,461 @@ app.get("/api/inkoopfacturen/:id", asyncRoute(async (req, res) => {
   );
   res.json({ ...rows[0], regels });
 }));
+
+const invoiceSettlementConfig = {
+  verkoop: {
+    invoiceTable: "facturen",
+    invoiceColumn: "factuur_id",
+    partyColumn: "klant_id",
+    paymentSide: "credit_bedrag",
+  },
+  inkoop: {
+    invoiceTable: "inkoopfacturen",
+    invoiceColumn: "inkoopfactuur_id",
+    partyColumn: "leverancier_id",
+    paymentSide: "debet_bedrag",
+  },
+};
+
+async function invoiceHasJournalSettlements(connection, type, invoiceId) {
+  if (!await tableExists(connection, "factuurjournaalafboekingen")) return false;
+  const config = invoiceSettlementConfig[type];
+  const [rows] = await connection.query(
+    `SELECT id FROM factuurjournaalafboekingen
+     WHERE ${config.invoiceColumn} = ? LIMIT 1`,
+    [invoiceId],
+  );
+  return rows.length > 0;
+}
+
+async function postingHasInvoiceSettlements(connection, postingId) {
+  if (!await tableExists(connection, "factuurjournaalafboekingen")) return false;
+  const [rows] = await connection.query(
+    "SELECT id FROM factuurjournaalafboekingen WHERE journaalpost_id = ? LIMIT 1",
+    [postingId],
+  );
+  return rows.length > 0;
+}
+
+async function settlementInvoice(connection, type, id, lock = false) {
+  const config = invoiceSettlementConfig[type];
+  const [rows] = await connection.query(
+    `SELECT id, factuurnummer, ${config.partyColumn} AS externe_id,
+            totaal, journaalpost_id
+            ${type === "verkoop" ? ", status, betaaldatum" : ", betaaldatum"}
+     FROM ${config.invoiceTable} WHERE id = ?${lock ? " FOR UPDATE" : ""}`,
+    [id],
+  );
+  return rows[0] ?? null;
+}
+
+async function invoiceSettlementData(connection, type, invoice) {
+  const config = invoiceSettlementConfig[type];
+  const tableAvailable = await tableExists(connection, "factuurjournaalafboekingen");
+  if (!tableAvailable) throw new Error("Voer migratie 025_factuurjournaal_afboekingen.sql uit.");
+
+  const totalCents = amountToCents(invoice.totaal);
+  if (totalCents === null || totalCents <= 0) {
+    return { totaal: 0, afgeboekt: 0, openstaand: 0, afboekingen: [], journaalregels: [] };
+  }
+  const [allocations] = await connection.query(
+    `SELECT a.id, a.journaalpost_id, a.journaalregel_nummer AS regelnummer,
+            a.bedrag, j.boeknummer, j.boekdatum
+     FROM factuurjournaalafboekingen a
+     JOIN journaalposten j ON j.id = a.journaalpost_id
+     WHERE a.${config.invoiceColumn} = ?
+     ORDER BY j.boekdatum, j.id, a.journaalregel_nummer`,
+    [invoice.id],
+  );
+  const allocatedCents = allocations.reduce(
+    (sum, allocation) => sum + (amountToCents(allocation.bedrag) ?? 0),
+    0,
+  );
+  const alreadyPaid = type === "verkoop"
+    ? invoice.status === "paid" || invoice.betaaldatum !== null
+    : invoice.betaaldatum !== null;
+  const settledCents = alreadyPaid ? totalCents : allocatedCents;
+  const openCents = Math.max(0, totalCents - settledCents);
+  const normalizedAllocations = allocations.map((allocation) => ({
+    ...allocation,
+    boekdatum: String(allocation.boekdatum).slice(0, 10),
+    bedrag: Number(allocation.bedrag),
+  }));
+  const journalLines = [];
+
+  if (openCents > 0 && invoice.journaalpost_id != null) {
+    const [invoiceLines] = await connection.query(
+      `SELECT jr.grootboekrekening_id, jr.debet_bedrag, jr.credit_bedrag
+       FROM journaalregels jr
+       JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+       WHERE jr.journaalpost_id = ? AND jr.externe_id = ?
+         AND gr.categorie = 'BALANS' AND gr.externe_verplicht = 1
+         AND gr.normale_zijde = ?`,
+      [
+        invoice.journaalpost_id,
+        invoice.externe_id,
+        type === "verkoop" ? "debit" : "credit",
+      ],
+    );
+    const invoiceSide = type === "verkoop" ? "debet_bedrag" : "credit_bedrag";
+    const controlLines = invoiceLines.filter((line) =>
+      amountToCents(line[invoiceSide]) === totalCents &&
+      amountToCents(line[type === "verkoop" ? "credit_bedrag" : "debet_bedrag"]) === 0,
+    );
+    if (controlLines.length === 1) {
+      const [candidates] = await connection.query(
+        `SELECT j.id AS journaalpost_id, j.boeknummer, j.boekdatum,
+                j.omschrijving AS boekomschrijving, jr.regelnummer,
+                jr.omschrijving, jr.debet_bedrag, jr.credit_bedrag,
+                (
+                  SELECT COALESCE(SUM(a.bedrag), 0)
+                  FROM factuurjournaalafboekingen a
+                  WHERE a.journaalpost_id = jr.journaalpost_id
+                    AND a.journaalregel_nummer = jr.regelnummer
+                ) AS al_afgeboekt
+         FROM journaalregels jr
+         JOIN journaalposten j ON j.id = jr.journaalpost_id
+         WHERE jr.grootboekrekening_id = ? AND jr.externe_id = ?
+           AND jr.journaalpost_id <> ?
+           AND jr.${config.paymentSide} > 0
+           AND jr.${type === "verkoop" ? "debet_bedrag" : "credit_bedrag"} = 0
+           AND NOT EXISTS (
+             SELECT 1 FROM banktransacties bt
+             WHERE bt.journaalpost_id = j.id
+               AND (bt.verkoopfactuur_id IS NOT NULL OR bt.inkoopfactuur_id IS NOT NULL
+                 OR EXISTS (
+                   SELECT 1 FROM bank_factuurverdelingen bd
+                   WHERE bd.banktransactie_id = bt.id
+                 ))
+           )
+         ORDER BY j.boekdatum DESC, j.id DESC, jr.regelnummer`,
+        [
+          controlLines[0].grootboekrekening_id,
+          invoice.externe_id,
+          invoice.journaalpost_id,
+        ],
+      );
+      for (const candidate of candidates) {
+        const lineCents = amountToCents(candidate[config.paymentSide]);
+        const availableCents = lineCents - (amountToCents(candidate.al_afgeboekt) ?? 0);
+        if (availableCents <= 0) continue;
+        journalLines.push({
+          journaalpost_id: candidate.journaalpost_id,
+          boeknummer: candidate.boeknummer || `#${candidate.journaalpost_id}`,
+          boekdatum: String(candidate.boekdatum).slice(0, 10),
+          regelnummer: candidate.regelnummer,
+          omschrijving: candidate.omschrijving || candidate.boekomschrijving || "",
+          beschikbaar: availableCents / 100,
+        });
+      }
+    }
+  }
+
+  return {
+    totaal: totalCents / 100,
+    afgeboekt: settledCents / 100,
+    openstaand: openCents / 100,
+    heeft_journaalafboekingen: normalizedAllocations.length > 0,
+    afboekingen: normalizedAllocations,
+    journaalregels: journalLines,
+  };
+}
+
+async function getInvoiceSettlement(req, res, type) {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return res.status(400).json({ fout: "Ongeldige factuur." });
+  }
+  const invoice = await settlementInvoice(pool, type, id);
+  if (!invoice) return res.status(404).json({ fout: "Factuur niet gevonden." });
+  try {
+    res.json(await invoiceSettlementData(pool, type, invoice));
+  } catch (error) {
+    if (error.code === "ER_NO_SUCH_TABLE" ||
+        error.message.startsWith("Voer migratie 025")) {
+      return res.status(503).json({ fout: error.message });
+    }
+    throw error;
+  }
+}
+
+async function addInvoiceSettlement(req, res, type) {
+  const id = Number(req.params.id);
+  const postingId = Number(req.body?.journaalpost_id);
+  const lineNumber = Number(req.body?.journaalregel_nummer);
+  const amountCents = amountToCents(req.body?.bedrag);
+  if (!Number.isSafeInteger(id) || id < 1 ||
+      !Number.isSafeInteger(postingId) || postingId < 1 ||
+      !Number.isSafeInteger(lineNumber) || lineNumber < 1 ||
+      amountCents === null || amountCents <= 0) {
+    return res.status(400).json({ fout: "Vul een geldige factuur, journaalregel en positief bedrag in." });
+  }
+
+  const config = invoiceSettlementConfig[type];
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    if (!await tableExists(connection, "factuurjournaalafboekingen")) {
+      await connection.rollback();
+      return res.status(503).json({ fout: "Voer migratie 025_factuurjournaal_afboekingen.sql uit." });
+    }
+    const invoice = await settlementInvoice(connection, type, id, true);
+    if (!invoice) {
+      await connection.rollback();
+      return res.status(404).json({ fout: "Factuur niet gevonden." });
+    }
+    const totalCents = amountToCents(invoice.totaal);
+    if (totalCents === null || totalCents <= 0 ||
+        (type === "verkoop"
+          ? ["paid", "cancelled", "unknown"].includes(invoice.status) || invoice.betaaldatum !== null
+          : invoice.betaaldatum !== null)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Deze factuur kan niet verder worden afgeboekt." });
+    }
+    const [currentAllocations] = await connection.query(
+      `SELECT COALESCE(SUM(bedrag), 0) AS totaal
+       FROM factuurjournaalafboekingen WHERE ${config.invoiceColumn} = ?`,
+      [id],
+    );
+    const settledCents = amountToCents(currentAllocations[0].totaal) ?? 0;
+    if (amountCents > totalCents - settledCents) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Het af te boeken bedrag is hoger dan het resterende factuurbedrag." });
+    }
+
+    const [postingRows] = await connection.query(
+      "SELECT id FROM journaalposten WHERE id = ? FOR UPDATE",
+      [postingId],
+    );
+    if (!postingRows.length || Number(invoice.journaalpost_id) === postingId) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Selecteer een andere bestaande journaalpost." });
+    }
+    const [linkedBankRows] = await connection.query(
+      `SELECT id, verkoopfactuur_id, inkoopfactuur_id
+       FROM banktransacties WHERE journaalpost_id = ? FOR UPDATE`,
+      [postingId],
+    );
+    let linkedBankPayment = linkedBankRows.some((bank) =>
+      bank.verkoopfactuur_id || bank.inkoopfactuur_id
+    );
+    for (const bank of linkedBankRows) {
+      if (linkedBankPayment) break;
+      linkedBankPayment = await bankHasInvoiceAllocation(connection, bank.id);
+    }
+    if (linkedBankPayment) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Deze bankjournaalpost is al als factuurbetaling gekoppeld." });
+    }
+    const [invoiceLines] = await connection.query(
+      `SELECT jr.grootboekrekening_id, jr.debet_bedrag, jr.credit_bedrag
+       FROM journaalregels jr
+       JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+       WHERE jr.journaalpost_id = ? AND jr.externe_id = ?
+         AND gr.categorie = 'BALANS' AND gr.externe_verplicht = 1
+         AND gr.normale_zijde = ?`,
+      [
+        invoice.journaalpost_id,
+        invoice.externe_id,
+        type === "verkoop" ? "debit" : "credit",
+      ],
+    );
+    const invoiceSide = type === "verkoop" ? "debet_bedrag" : "credit_bedrag";
+    const controlLines = invoiceLines.filter((line) =>
+      amountToCents(line[invoiceSide]) === totalCents &&
+      amountToCents(line[type === "verkoop" ? "credit_bedrag" : "debet_bedrag"]) === 0,
+    );
+    if (controlLines.length !== 1) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De factuurboeking bevat geen eenduidige debiteuren- of crediteurenregel." });
+    }
+
+    const [paymentLines] = await connection.query(
+      `SELECT jr.grootboekrekening_id, jr.externe_id, jr.debet_bedrag,
+              jr.credit_bedrag, jr.omschrijving
+       FROM journaalregels jr
+       WHERE jr.journaalpost_id = ? AND jr.regelnummer = ? FOR UPDATE`,
+      [postingId, lineNumber],
+    );
+    const paymentLine = paymentLines[0];
+    const paymentSide = config.paymentSide;
+    const otherSide = type === "verkoop" ? "debet_bedrag" : "credit_bedrag";
+    if (!paymentLine ||
+        String(paymentLine.grootboekrekening_id) !== String(controlLines[0].grootboekrekening_id) ||
+        String(paymentLine.externe_id) !== String(invoice.externe_id) ||
+        amountToCents(paymentLine[paymentSide]) === null ||
+        amountToCents(paymentLine[paymentSide]) <= 0 ||
+        amountToCents(paymentLine[otherSide]) !== 0) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De journaalregel staat niet op dezelfde debiteuren- of crediteurenrekening en tegenpartij." });
+    }
+    const [lineAllocations] = await connection.query(
+      `SELECT COALESCE(SUM(bedrag), 0) AS totaal
+       FROM factuurjournaalafboekingen
+       WHERE journaalpost_id = ? AND journaalregel_nummer = ?`,
+      [postingId, lineNumber],
+    );
+    const lineAvailableCents =
+      amountToCents(paymentLine[paymentSide]) - (amountToCents(lineAllocations[0].totaal) ?? 0);
+    if (amountCents > lineAvailableCents) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Het af te boeken bedrag is hoger dan het nog beschikbare bedrag op deze journaalregel." });
+    }
+
+    await connection.execute(
+      `INSERT INTO factuurjournaalafboekingen
+       (${config.invoiceColumn}, journaalpost_id, journaalregel_nummer,
+        bedrag, status_vooraf)
+       VALUES (?, ?, ?, ?, ?)`,
+      [
+        id,
+        postingId,
+        lineNumber,
+        amountCents / 100,
+        type === "verkoop" ? invoice.status : null,
+      ],
+    );
+    const nextSettledCents = settledCents + amountCents;
+    let status = type === "verkoop" ? invoice.status : null;
+    let paymentDate = null;
+    if (nextSettledCents === totalCents) {
+      const [[dateRow]] = await connection.query(
+        `SELECT MAX(j.boekdatum) AS betaaldatum
+         FROM factuurjournaalafboekingen a
+         JOIN journaalposten j ON j.id = a.journaalpost_id
+         WHERE a.${config.invoiceColumn} = ?`,
+        [id],
+      );
+      paymentDate = String(dateRow.betaaldatum).slice(0, 10);
+      if (type === "verkoop") {
+        status = "paid";
+        await connection.execute(
+          "UPDATE facturen SET status = 'paid', betaaldatum = ? WHERE id = ?",
+          [paymentDate, id],
+        );
+      } else {
+        await connection.execute(
+          "UPDATE inkoopfacturen SET betaaldatum = ? WHERE id = ?",
+          [paymentDate, id],
+        );
+      }
+    }
+    await connection.commit();
+    res.status(201).json({
+      status,
+      betaaldatum: paymentDate,
+      heeft_journaalafboekingen: true,
+    });
+  } catch (error) {
+    await connection.rollback();
+    if (error.code === "ER_NO_SUCH_TABLE") {
+      return res.status(503).json({ fout: "Voer migratie 025_factuurjournaal_afboekingen.sql uit." });
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+async function removeInvoiceSettlement(req, res, type) {
+  const id = Number(req.params.id);
+  const settlementId = Number(req.params.afboekingId);
+  if (!Number.isSafeInteger(id) || id < 1 ||
+      !Number.isSafeInteger(settlementId) || settlementId < 1) {
+    return res.status(400).json({ fout: "Ongeldige factuur of afboeking." });
+  }
+  const config = invoiceSettlementConfig[type];
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const invoice = await settlementInvoice(connection, type, id, true);
+    if (!invoice) {
+      await connection.rollback();
+      return res.status(404).json({ fout: "Factuur niet gevonden." });
+    }
+    const [rows] = await connection.query(
+      `SELECT id, journaalpost_id, status_vooraf
+       FROM factuurjournaalafboekingen
+       WHERE id = ? AND ${config.invoiceColumn} = ? FOR UPDATE`,
+      [settlementId, id],
+    );
+    if (!rows.length) {
+      await connection.rollback();
+      return res.status(404).json({ fout: "Afboeking niet gevonden." });
+    }
+    await connection.query(
+      "SELECT id FROM journaalposten WHERE id = ? FOR UPDATE",
+      [rows[0].journaalpost_id],
+    );
+    await connection.execute(
+      "DELETE FROM factuurjournaalafboekingen WHERE id = ?",
+      [settlementId],
+    );
+    const [remainingRows] = await connection.query(
+      `SELECT COALESCE(SUM(bedrag), 0) AS totaal, COUNT(*) AS aantal
+       FROM factuurjournaalafboekingen WHERE ${config.invoiceColumn} = ?`,
+      [id],
+    );
+    const settledCents = amountToCents(remainingRows[0].totaal) ?? 0;
+    const totalCents = amountToCents(invoice.totaal) ?? 0;
+    let status = type === "verkoop" ? rows[0].status_vooraf : null;
+    let paymentDate = null;
+    if (settledCents >= totalCents && totalCents > 0) {
+      const [[dateRow]] = await connection.query(
+        `SELECT MAX(j.boekdatum) AS betaaldatum
+         FROM factuurjournaalafboekingen a
+         JOIN journaalposten j ON j.id = a.journaalpost_id
+         WHERE a.${config.invoiceColumn} = ?`,
+        [id],
+      );
+      paymentDate = String(dateRow.betaaldatum).slice(0, 10);
+      if (type === "verkoop") status = "paid";
+    } else if (type === "verkoop") {
+      await connection.execute(
+        "UPDATE facturen SET status = ?, betaaldatum = NULL WHERE id = ?",
+        [status || "open", id],
+      );
+    }
+    if (type === "verkoop" && settledCents >= totalCents && totalCents > 0) {
+      await connection.execute(
+        "UPDATE facturen SET status = 'paid', betaaldatum = ? WHERE id = ?",
+        [paymentDate, id],
+      );
+    } else if (type === "inkoop") {
+      await connection.execute(
+        "UPDATE inkoopfacturen SET betaaldatum = ? WHERE id = ?",
+        [paymentDate, id],
+      );
+    }
+    await connection.commit();
+    res.json({
+      status,
+      betaaldatum: paymentDate,
+      heeft_journaalafboekingen: Number(remainingRows[0].aantal) > 0,
+    });
+  } catch (error) {
+    await connection.rollback();
+    if (error.code === "ER_NO_SUCH_TABLE") {
+      return res.status(503).json({ fout: "Voer migratie 025_factuurjournaal_afboekingen.sql uit." });
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+app.get("/api/facturen/:id/afboekingen", asyncRoute((req, res) =>
+  getInvoiceSettlement(req, res, "verkoop")));
+app.post("/api/facturen/:id/afboekingen", asyncRoute((req, res) =>
+  addInvoiceSettlement(req, res, "verkoop")));
+app.delete("/api/facturen/:id/afboekingen/:afboekingId", asyncRoute((req, res) =>
+  removeInvoiceSettlement(req, res, "verkoop")));
+app.get("/api/inkoopfacturen/:id/afboekingen", asyncRoute((req, res) =>
+  getInvoiceSettlement(req, res, "inkoop")));
+app.post("/api/inkoopfacturen/:id/afboekingen", asyncRoute((req, res) =>
+  addInvoiceSettlement(req, res, "inkoop")));
+app.delete("/api/inkoopfacturen/:id/afboekingen/:afboekingId", asyncRoute((req, res) =>
+  removeInvoiceSettlement(req, res, "inkoop")));
 
 async function savePurchaseInvoice(req, res) {
   const editing = req.method === "PATCH";
@@ -2078,7 +2968,7 @@ async function savePurchaseInvoice(req, res) {
   const vatCents = normalizedLines.reduce((sum, line) => sum + line.vatCents, 0);
   const grossCents = netCents + vatCents;
   if (grossCents >= 1e15 || (vatCents > 0 && (!Number.isSafeInteger(vatId) || vatId < 1))) {
-    return res.status(400).json({ fout: "Controleer het factuurbedrag en de ingestelde btw-verzamelrekening." });
+    return res.status(400).json({ fout: "Controleer het factuurbedrag en de actieve grootboekrekening BTWX." });
   }
 
   const connection = await pool.getConnection();
@@ -2101,17 +2991,7 @@ async function savePurchaseInvoice(req, res) {
     const byId = new Map(accounts.map((account) => [Number(account.id), account]));
     const creditor = byId.get(creditorId);
     const vat = byId.get(vatId);
-    const [settings] = await connection.query(
-      `SELECT voorbelasting_rekening_id, af_te_dragen_rekening_id, geconfigureerd
-       FROM boekhoudinstellingen WHERE id = 1`,
-    );
-    const vatSettings = settings[0];
-    const validVatSetting = vatSettings && (
-      (Number(vatSettings.voorbelasting_rekening_id) === vatId &&
-       Number(vatSettings.af_te_dragen_rekening_id) === vatId) ||
-      (!vatSettings.geconfigureerd &&
-       vat?.rekeningcode === "BTWX")
-    );
+    const validVatSetting = vat?.rekeningcode === "BTWX";
     if (
       accounts.length !== accountIds.length ||
       !creditor || creditor.categorie !== "BALANS" || creditor.normale_zijde !== "credit" ||
@@ -2146,6 +3026,15 @@ async function savePurchaseInvoice(req, res) {
       if (original.betaaldatum !== null) {
         await connection.rollback();
         return res.status(409).json({ fout: "Ontkoppel eerst de bevestigde betaling voordat je een betaalde inkoopfactuur wijzigt." });
+      }
+      if (await invoiceHasJournalSettlements(connection, "inkoop", id)) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "Ontkoppel eerst de journaalpostafboekingen voordat je de inkoopfactuur wijzigt." });
+      }
+      if (original.journaalpost_id !== null &&
+          await postingHasInvoiceSettlements(connection, original.journaalpost_id)) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "De inkoopfactuurjournaalpost wordt als afboeking gebruikt en kan niet worden aangepast." });
       }
       if (original.factuurnummer !== number || Number(original.leverancier_id) !== supplierId) {
         await connection.rollback();
@@ -2271,6 +3160,15 @@ app.delete("/api/inkoopfacturen/:id", asyncRoute(async (req, res) => {
     if (invoice.betaaldatum !== null) {
       await connection.rollback();
       return res.status(409).json({ fout: "Ontkoppel eerst de bevestigde betaling voordat je een betaalde inkoopfactuur verwijdert." });
+    }
+    if (await invoiceHasJournalSettlements(connection, "inkoop", id)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Ontkoppel eerst de journaalpostafboekingen voordat je de inkoopfactuur verwijdert." });
+    }
+    if (invoice.journaalpost_id !== null &&
+        await postingHasInvoiceSettlements(connection, invoice.journaalpost_id)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De inkoopfactuurjournaalpost wordt als afboeking gebruikt en kan niet worden verwijderd." });
     }
     if (invoice.journaalpost_id === null ||
         await otherPostingReferencesInvoice(connection, invoice.factuurnummer, invoice.journaalpost_id)) {
@@ -2432,7 +3330,7 @@ app.post("/api/platformtourboekingen", asyncRoute(async (req, res) => {
   try {
     await connection.beginTransaction();
     const [settingsRows] = await connection.query(
-      `SELECT start_factuurnummer, af_te_dragen_rekening_id, bankrekening_id,
+      `SELECT start_factuurnummer, bankrekening_id,
               verkooprekening_ids, geconfigureerd
        FROM boekhoudinstellingen WHERE id = 1 FOR UPDATE`,
     );
@@ -2509,12 +3407,13 @@ app.post("/api/platformtourboekingen", asyncRoute(async (req, res) => {
 
     const [[vatAccount]] = await connection.query(
       `SELECT id, rekeningcode, categorie, normale_zijde, externe_verplicht
-       FROM grootboekrekeningen WHERE id = ? AND actief = 1`,
-      [settings.af_te_dragen_rekening_id],
+       FROM grootboekrekeningen
+       WHERE rekeningcode = 'BTWX' AND actief = 1`,
     );
-    if (!vatAccount || vatAccount.categorie !== "BALANS" ||
+    if (!vatAccount || vatAccount.rekeningcode !== "BTWX" ||
+        vatAccount.categorie !== "BALANS" ||
         vatAccount.normale_zijde !== "credit" || vatAccount.externe_verplicht) {
-      throw new InvoicePostingError("De btw-rekening voor af te dragen btw ontbreekt of is ongeldig.");
+      throw new InvoicePostingError("De actieve grootboekrekening BTWX ontbreekt of is ongeldig.");
     }
 
     const commissionCents = Math.round(tourPriceCents * commissionRate / 100);
@@ -3059,9 +3958,12 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
       return res.status(409).json({ fout: "Het factuurnummer kan niet worden gewijzigd." });
     }
     if (existingInvoices[0].status === "paid" ||
+        await invoiceHasJournalSettlements(connection, "verkoop", id) ||
+        (existingInvoices[0].journaalpost_id !== null &&
+          await postingHasInvoiceSettlements(connection, existingInvoices[0].journaalpost_id)) ||
         await otherPostingReferencesInvoice(connection, factuurnummer, existingInvoices[0].journaalpost_id)) {
       await connection.rollback();
-      return res.status(409).json({ fout: "Een betaalde of aan een andere boeking gekoppelde factuur kan nog niet worden aangepast." });
+      return res.status(409).json({ fout: "Ontkoppel eerst betalingen en journaalpostafboekingen voordat je de factuur aanpast." });
     }
     if (existingInvoices[0].gereconstrueerd && existingInvoices[0].status === "unknown") {
       await connection.rollback();
@@ -3263,6 +4165,15 @@ app.delete("/api/facturen/:id", asyncRoute(async (req, res) => {
     if (invoice.gereconstrueerd || invoice.status === "paid") {
       await connection.rollback();
       return res.status(409).json({ fout: "Een gereconstrueerde of betaalde factuur kan niet worden verwijderd." });
+    }
+    if (await invoiceHasJournalSettlements(connection, "verkoop", id)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Ontkoppel eerst de journaalpostafboekingen voordat je de factuur verwijdert." });
+    }
+    if (invoice.journaalpost_id !== null &&
+        await postingHasInvoiceSettlements(connection, invoice.journaalpost_id)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "De factuurjournaalpost wordt als afboeking gebruikt en kan niet worden verwijderd." });
     }
     if (isPlatformBooking) {
       if (!await tableExists(connection, "platformtourkosten")) {
@@ -3534,6 +4445,10 @@ async function saveJournalEntry(req, res) {
         return res.status(404).json({ fout: "Transactie niet gevonden." });
       }
       existingEntry = entries[0];
+      if (await postingHasInvoiceSettlements(connection, id)) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "Ontkoppel eerst de journaalpostafboekingen voordat je deze journaalpost wijzigt." });
+      }
       if (await isPlatformTourPosting(connection, id)) {
         await connection.rollback();
         return res.status(409).json({ fout: "Deze boeking hoort bij een interne platformtourboeking en kan niet los worden aangepast." });
@@ -3571,7 +4486,8 @@ async function saveJournalEntry(req, res) {
         await connection.rollback();
         return res.status(409).json({ fout: "Pas deze boeking aan via de gekoppelde bankregel." });
       }
-      if (linkedBankTransaction?.verkoopfactuur_id || linkedBankTransaction?.inkoopfactuur_id) {
+      if (linkedBankTransaction?.verkoopfactuur_id || linkedBankTransaction?.inkoopfactuur_id ||
+          (linkedBankTransaction && await bankHasInvoiceAllocation(connection, linkedBankTransaction.id))) {
         await connection.rollback();
         return res.status(409).json({ fout: "Ontkoppel eerst de bevestigde factuurbetaling voordat je de bankboeking wijzigt." });
       }
@@ -3844,6 +4760,10 @@ async function deleteJournalEntry(req, res) {
       await connection.rollback();
       return res.status(404).json({ fout: "Transactie niet gevonden." });
     }
+    if (await postingHasInvoiceSettlements(connection, id)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Ontkoppel eerst de journaalpostafboekingen voordat je deze journaalpost verwijdert." });
+    }
     if (await isPlatformTourPosting(connection, id)) {
       await connection.rollback();
       return res.status(409).json({ fout: "Deze boeking hoort bij een interne platformtourboeking en kan niet los worden verwijderd." });
@@ -3877,7 +4797,8 @@ async function deleteJournalEntry(req, res) {
       await connection.rollback();
       return res.status(409).json({ fout: "Verwijder deze boeking via de gekoppelde bankregel." });
     }
-    if (linkedBank[0]?.verkoopfactuur_id || linkedBank[0]?.inkoopfactuur_id) {
+    if (linkedBank[0]?.verkoopfactuur_id || linkedBank[0]?.inkoopfactuur_id ||
+        (linkedBank[0] && await bankHasInvoiceAllocation(connection, linkedBank[0].id))) {
       await connection.rollback();
       return res.status(409).json({ fout: "Ontkoppel eerst de bevestigde factuurbetaling voordat je de bankboeking verwijdert." });
     }

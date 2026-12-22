@@ -1,0 +1,357 @@
+const toCents = (value) => {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? Math.round(amount * 100) : 0;
+};
+const roundCentsToWholeEuros = (cents) =>
+  Math.sign(cents) * Math.round(Math.abs(cents) / 100) * 100;
+
+const dateKey = (value) => String(value ?? "").slice(0, 10);
+const toIsoDate = (date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+export function calculateOverviewData({
+  invoices = [],
+  ledgerEntries = [],
+  ledgerAccounts = [],
+  bankTransactions = [],
+  now = new Date(),
+  vatPeriod = null,
+}) {
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const currentQuarter = Math.floor(month / 3) + 1;
+  const requestedYear = Number(vatPeriod?.year);
+  const requestedQuarter = Number(vatPeriod?.quarter);
+  const reportYear = Number.isInteger(requestedYear) ? requestedYear : year;
+  const quarterNumber =
+    Number.isInteger(requestedQuarter) && requestedQuarter >= 1 && requestedQuarter <= 4
+      ? requestedQuarter
+      : currentQuarter;
+  const quarter = quarterNumber - 1;
+  const quarterStart = new Date(reportYear, quarter * 3, 1);
+  const quarterEnd = new Date(reportYear, quarter * 3 + 3, 0);
+  const quarterEndIso = toIsoDate(quarterEnd);
+  const reportQuarterLabel = `Q${quarterNumber} ${reportYear}`;
+  const vatClosingBookNumber = `BTW-${reportQuarterLabel.replace(" ", "-")}`;
+  const accountsByCode = new Map(
+    ledgerAccounts.map((account) => [account.code, account]),
+  );
+  const vatAccount = ledgerAccounts.find((account) => account.code === "BTWX");
+  const vatCodes = new Set(vatAccount ? [vatAccount.code] : []);
+  const balanceAccounts = ledgerAccounts.filter(
+    (account) => account.category === "BALANS",
+  );
+  const balanceAccountCodes = new Set(
+    balanceAccounts.map((account) => account.code),
+  );
+  const balanceMovements = new Map();
+  for (const entry of ledgerEntries) {
+    for (const line of entry.lines ?? []) {
+      if (!balanceAccountCodes.has(line.account)) continue;
+      balanceMovements.set(
+        line.account,
+        (balanceMovements.get(line.account) ?? 0) +
+          toCents(line.debit) -
+          toCents(line.credit),
+      );
+    }
+  }
+  const balanceTotalsCents = {
+    beginningDebit: 0,
+    beginningCredit: 0,
+    currentDebit: 0,
+    currentCredit: 0,
+  };
+  for (const account of balanceAccounts) {
+    const openingBalanceCents =
+      toCents(account.beginningBalance) *
+      (account.normalSide === "debit" ? 1 : -1);
+    const currentBalanceCents =
+      openingBalanceCents + (balanceMovements.get(account.code) ?? 0);
+    balanceTotalsCents.beginningDebit += Math.max(openingBalanceCents, 0);
+    balanceTotalsCents.beginningCredit += Math.max(-openingBalanceCents, 0);
+    balanceTotalsCents.currentDebit += Math.max(currentBalanceCents, 0);
+    balanceTotalsCents.currentCredit += Math.max(-currentBalanceCents, 0);
+  }
+  const balanceTotals = {
+    beginningDebit: balanceTotalsCents.beginningDebit / 100,
+    beginningCredit: balanceTotalsCents.beginningCredit / 100,
+    beginningBalance:
+      (balanceTotalsCents.beginningDebit -
+        balanceTotalsCents.beginningCredit) /
+      100,
+    currentDebit: balanceTotalsCents.currentDebit / 100,
+    currentCredit: balanceTotalsCents.currentCredit / 100,
+    currentBalance:
+      (balanceTotalsCents.currentDebit - balanceTotalsCents.currentCredit) /
+      100,
+  };
+  let yearRevenueCents = 0;
+  let yearExpenseCents = 0;
+  let monthRevenueCents = 0;
+  let monthExpenseCents = 0;
+  let quarterVatCents = 0;
+  let closingVatMovementCents = 0;
+  let salesHighBaseCents = 0;
+  let salesHighVatCents = 0;
+  let salesLowBaseCents = 0;
+  let salesLowVatCents = 0;
+  let recoverableVatCents = 0;
+
+  for (const entry of ledgerEntries) {
+    const date = dateKey(entry.date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const entryYear = Number(date.slice(0, 4));
+    const entryMonth = Number(date.slice(5, 7)) - 1;
+    const inQuarter =
+      entryYear === quarterStart.getFullYear() &&
+      entryMonth >= quarterStart.getMonth() &&
+      entryMonth < quarterStart.getMonth() + 3;
+
+    for (const line of entry.lines ?? []) {
+      const debitCents = toCents(line.debit);
+      const creditCents = toCents(line.credit);
+      const account = accountsByCode.get(line.account);
+      if (account?.category === "W&V" && entryYear === year) {
+        const balanceCents =
+          account.normalSide === "credit"
+            ? creditCents - debitCents
+            : debitCents - creditCents;
+        if (account.normalSide === "credit") {
+          yearRevenueCents += balanceCents;
+          if (entryMonth === month) monthRevenueCents += balanceCents;
+        }
+        if (account.normalSide === "debit") {
+          yearExpenseCents += balanceCents;
+          if (entryMonth === month) monthExpenseCents += balanceCents;
+        }
+      }
+      if (inQuarter && vatCodes.has(line.account)) {
+        const movementCents = creditCents - debitCents;
+        quarterVatCents += movementCents;
+        if (entry.number === vatClosingBookNumber) {
+          closingVatMovementCents += movementCents;
+        }
+      }
+      const rate = Number(line.vatRate);
+      if (
+        inQuarter &&
+        account?.category === "W&V" &&
+        (rate === 9 || rate === 21)
+      ) {
+        const isRevenue = account.normalSide === "credit";
+        const baseCents = isRevenue
+          ? creditCents - debitCents
+          : debitCents - creditCents;
+        const vatCents = line.vatAmount == null
+          ? Math.round((baseCents * rate) / 100)
+          : toCents(line.vatAmount) * (isRevenue ? 1 : -1);
+        if (isRevenue && rate === 21) {
+          salesHighBaseCents += baseCents;
+          salesHighVatCents += vatCents;
+        } else if (isRevenue && rate === 9) {
+          salesLowBaseCents += baseCents;
+          salesLowVatCents += vatCents;
+        } else if (!isRevenue) {
+          recoverableVatCents += vatCents;
+        }
+      }
+    }
+  }
+
+  const netVatCents =
+    salesHighVatCents + salesLowVatCents - recoverableVatCents;
+  const salesHighBaseRoundedCents =
+    roundCentsToWholeEuros(salesHighBaseCents);
+  const salesLowBaseRoundedCents =
+    roundCentsToWholeEuros(salesLowBaseCents);
+  const salesHighVatRoundedCents =
+    roundCentsToWholeEuros(salesHighVatCents);
+  const salesLowVatRoundedCents =
+    roundCentsToWholeEuros(salesLowVatCents);
+  const recoverableVatRoundedCents =
+    roundCentsToWholeEuros(recoverableVatCents);
+  const netVatRoundedCents =
+    salesHighVatRoundedCents +
+    salesLowVatRoundedCents -
+    recoverableVatRoundedCents;
+  const totalSalesRoundingCents =
+    salesHighBaseRoundedCents - salesHighBaseCents +
+    salesLowBaseRoundedCents - salesLowBaseCents;
+  const totalVatRoundingCents = netVatRoundedCents - netVatCents;
+  const reconciliationDifferenceCents =
+    quarterVatCents - closingVatMovementCents - netVatCents;
+  const vatSettlementDifferenceCents =
+    quarterVatCents - closingVatMovementCents - netVatRoundedCents;
+  const missingVatClosingAccounts = ["BTWX", "BTWV", "X", "VSCH"].filter(
+    (code) => !accountsByCode.has(code),
+  );
+  const vatReport = {
+    quarterNumber,
+    quarterLabel: reportQuarterLabel,
+    quarterEnd: quarterEndIso,
+    periodEnded: toIsoDate(now) > quarterEndIso,
+    closingBookNumber: vatClosingBookNumber,
+    closed: ledgerEntries.some(
+      (entry) => entry.number === vatClosingBookNumber,
+    ),
+    salesHighBase: salesHighBaseCents / 100,
+    salesHighBaseRounded: salesHighBaseRoundedCents / 100,
+    salesHighBaseRounding: (salesHighBaseRoundedCents - salesHighBaseCents) / 100,
+    salesHighVat: salesHighVatCents / 100,
+    salesHighVatRounded: salesHighVatRoundedCents / 100,
+    salesHighVatRounding: (salesHighVatRoundedCents - salesHighVatCents) / 100,
+    salesLowBase: salesLowBaseCents / 100,
+    salesLowBaseRounded: salesLowBaseRoundedCents / 100,
+    salesLowBaseRounding: (salesLowBaseRoundedCents - salesLowBaseCents) / 100,
+    salesLowVat: salesLowVatCents / 100,
+    salesLowVatRounded: salesLowVatRoundedCents / 100,
+    salesLowVatRounding: (salesLowVatRoundedCents - salesLowVatCents) / 100,
+    recoverableVat: recoverableVatCents / 100,
+    recoverableVatRounded: recoverableVatRoundedCents / 100,
+    recoverableVatRounding:
+      (recoverableVatRoundedCents - recoverableVatCents) / 100,
+    salesBaseTotalRounded:
+      (salesHighBaseRoundedCents + salesLowBaseRoundedCents) / 100,
+    totalSalesRounding: totalSalesRoundingCents / 100,
+    totalVatRounding: totalVatRoundingCents / 100,
+    netVat: netVatCents / 100,
+    netVatRounded: netVatRoundedCents / 100,
+    netVatRoundedCents,
+    ledgerVat: (quarterVatCents - closingVatMovementCents) / 100,
+    reconciliationDifference:
+      reconciliationDifferenceCents / 100,
+    reconciliationDifferenceCents,
+    vatSettlementDifference:
+      vatSettlementDifferenceCents / 100,
+    vatSettlementDifferenceCents,
+    missingAccounts: missingVatClosingAccounts,
+  };
+
+  const openInvoices = invoices.filter((invoice) =>
+    ["Openstaand", "Verzonden", "Te laat"].includes(invoice.status),
+  );
+  const overdueInvoiceCount = openInvoices.filter(
+    (invoice) => invoice.status === "Te laat",
+  ).length;
+  
+
+  const months = Array.from({ length: 6 }, (_, index) => {
+    const date = new Date(year, month - 5 + index, 1);
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+    return {
+      key,
+      label: new Intl.DateTimeFormat("nl-NL", { month: "short" }).format(date),
+      incomeCents: 0,
+      expenseCents: 0,
+    };
+  });
+  const monthIndex = new Map(months.map((item, index) => [item.key, index]));
+  for (const transaction of bankTransactions) {
+    const date = dateKey(transaction.boekdatum);
+    const index = monthIndex.get(date.slice(0, 7));
+    if (index === undefined) continue;
+    const amountCents = toCents(transaction.bedrag);
+    if (amountCents >= 0) months[index].incomeCents += amountCents;
+    else months[index].expenseCents -= amountCents;
+  }
+  const recentTransactions = bankTransactions
+    .filter((transaction) => /^\d{4}-\d{2}-\d{2}$/.test(dateKey(transaction.boekdatum)))
+    .slice()
+    .sort(
+      (left, right) =>
+        dateKey(right.boekdatum).localeCompare(dateKey(left.boekdatum)) ||
+        Number(right.id) - Number(left.id),
+    )
+    .slice(0, 4);
+
+  return {
+    yearRevenue: yearRevenueCents / 100,
+    yearExpenses: yearExpenseCents / 100,
+    provisionalResult: (yearRevenueCents - yearExpenseCents) / 100,
+    balanceTotals,
+    monthRevenue: monthRevenueCents / 100,
+    monthExpenses: monthExpenseCents / 100,
+    openAmount:
+      openInvoices.reduce((sum, invoice) => sum + toCents(invoice.amount), 0) / 100,
+    openInvoiceCount: openInvoices.length,
+    overdueInvoiceCount,
+    vatReserve: vatAccount ? quarterVatCents / 100 : null,
+    quarterLabel: reportQuarterLabel,
+    vatReport,
+    months: months.map((item) => ({
+      ...item,
+      income: item.incomeCents / 100,
+      expenses: item.expenseCents / 100,
+    })),
+    recentTransactions,
+    recentInvoices: invoices
+      .slice()
+      .sort((left, right) => dateKey(right.dateIso).localeCompare(dateKey(left.dateIso)))
+      .slice(0, 6),
+  };
+}
+
+function addSignedTransfer(lines, debitAccount, creditAccount, amountCents, description) {
+  if (!amountCents) return;
+  const positive = amountCents > 0;
+  lines.push({
+    account: debitAccount,
+    debit: positive ? Math.abs(amountCents) / 100 : 0,
+    credit: positive ? 0 : Math.abs(amountCents) / 100,
+    description,
+    vatRate: 0,
+  });
+  lines.push({
+    account: creditAccount,
+    debit: positive ? 0 : Math.abs(amountCents) / 100,
+    credit: positive ? Math.abs(amountCents) / 100 : 0,
+    description,
+    vatRate: 0,
+  });
+}
+
+export function createVatQuarterClosingJournal(report) {
+  if (!report.periodEnded) {
+    throw new Error(
+      `${report.quarterLabel} loopt nog tot en met ${report.quarterEnd} en kan nog niet worden afgesloten.`,
+    );
+  }
+  if (report.closed) {
+    throw new Error(`${report.quarterLabel} is al afgesloten.`);
+  }
+  if (report.missingAccounts.length) {
+    throw new Error(
+      `Ontbrekende grootboekrekeningen: ${report.missingAccounts.join(", ")}.`,
+    );
+  }
+  if (Math.abs(report.reconciliationDifferenceCents) > 10) {
+    throw new Error(
+      "Het niet-afgeronde verschil met BTWX is groter dan € 0,10. Controleer de btw-boeking voordat je afsluit.",
+    );
+  }
+
+  const lines = [];
+  addSignedTransfer(lines, "BTWX", "X", Math.round(report.salesHighVatRounded * 100), "Af te dragen btw hoog");
+  addSignedTransfer(lines, "BTWX", "X", Math.round(report.salesLowVatRounded * 100), "Af te dragen btw laag");
+  addSignedTransfer(lines, "X", "BTWX", Math.round(report.recoverableVatRounded * 100), "Te vorderen btw");
+  addSignedTransfer(lines, "X", "BTWV", report.netVatRoundedCents, "Netto btw kwartaal");
+  addSignedTransfer(
+    lines,
+    "BTWX",
+    "VSCH",
+    report.vatSettlementDifferenceCents,
+    "Afronding btw kwartaal",
+  );
+  if (lines.length < 2) {
+    throw new Error("Er zijn geen btw-bedragen om af te sluiten.");
+  }
+
+  return {
+    date: report.quarterEnd,
+    number: report.closingBookNumber,
+    description: `Btw-afsluiting ${report.quarterLabel}`,
+    reference: report.quarterLabel,
+    lines,
+  };
+}

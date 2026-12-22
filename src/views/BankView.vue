@@ -43,6 +43,8 @@ const {
   removeBankPosting,
   confirmBankInvoicePayment,
   unlinkBankInvoicePayment,
+  confirmBankInvoiceAllocation,
+  unlinkBankInvoiceAllocation,
   bankNavigationTarget,
 } = inject("bookkeeping");
 
@@ -244,6 +246,9 @@ const selectedManualPayment = computed(
     ) ?? null,
 );
 const confirmedPaymentLabel = (transaction) => {
+  if (transaction.verdeling_actief) {
+    return transaction.verdeling_facturen?.join(", ") || "Factuurverdeling onvolledig";
+  }
   const salesInvoice = invoices.value.find(
     (invoice) => String(invoice.id) === String(transaction.verkoopfactuur_id),
   );
@@ -274,7 +279,69 @@ function undoPayment(transaction) {
     )
   )
     return;
-  unlinkBankInvoicePayment(transaction);
+  if (transaction.verdeling_actief) {
+    unlinkBankInvoiceAllocation(transaction);
+  } else {
+    unlinkBankInvoicePayment(transaction);
+  }
+}
+const allocationTransaction = ref(null);
+const allocationInvoiceIds = ref([]);
+const allocationWriteOff = ref(false);
+const allocationSaving = ref(false);
+watch(allocationInvoiceIds, () => {
+  allocationWriteOff.value = false;
+}, { deep: true });
+const allocationCandidatesFor = (transaction) => {
+  if (!transaction?.tegenpartij_externe_id) return [];
+  return invoices.value.filter((invoice) =>
+    String(invoice.customerId) === String(transaction.tegenpartij_externe_id) &&
+    !["paid", "cancelled", "unknown"].includes(invoice.statusCode) &&
+    Number(invoice.amount) > 0 && invoice.journalEntryId,
+  );
+};
+const allocationCandidates = computed(() =>
+  allocationCandidatesFor(allocationTransaction.value),
+);
+const allocationTotalCents = computed(() =>
+  allocationCandidates.value
+    .filter((invoice) => allocationInvoiceIds.value.includes(invoice.id))
+    .reduce((sum, invoice) => sum + Math.round(Number(invoice.amount) * 100), 0),
+);
+const allocationDifferenceCents = computed(() =>
+  Math.round(Number(allocationTransaction.value?.bedrag ?? 0) * 100) - allocationTotalCents.value,
+);
+const canSaveAllocation = computed(() =>
+  allocationInvoiceIds.value.length > 0 &&
+  Math.abs(allocationDifferenceCents.value) <= 10 &&
+  (allocationDifferenceCents.value === 0 || allocationWriteOff.value),
+);
+function openAllocation(transaction) {
+  if (!transaction.verdeling_beschikbaar) {
+    notify("Voer eerst migratie 024 voor verdeelde factuurbetalingen uit.");
+    return;
+  }
+  allocationTransaction.value = transaction;
+  allocationInvoiceIds.value = [];
+  allocationWriteOff.value = false;
+}
+function closeAllocation() {
+  if (!allocationSaving.value) allocationTransaction.value = null;
+}
+async function saveAllocation() {
+  if (!allocationTransaction.value || !canSaveAllocation.value || allocationSaving.value) return;
+  allocationSaving.value = true;
+  try {
+    if (await confirmBankInvoiceAllocation(
+      allocationTransaction.value,
+      allocationInvoiceIds.value.map(Number),
+      allocationWriteOff.value,
+    )) {
+      allocationTransaction.value = null;
+    }
+  } finally {
+    allocationSaving.value = false;
+  }
 }
 function openManualPayment(transaction) {
   manualPaymentTransaction.value = transaction;
@@ -605,7 +672,8 @@ async function handleBankXmlFile(event) {
               </span>
               <span
                 v-else-if="
-                  transaction.verkoopfactuur_id || transaction.inkoopfactuur_id
+                  transaction.verkoopfactuur_id || transaction.inkoopfactuur_id ||
+                  transaction.verdeling_actief
                 "
                 class="text-primary mt-1 block">
                 {{ confirmedPaymentLabel(transaction) }}
@@ -662,9 +730,22 @@ async function handleBankXmlFile(event) {
                   <Link2 :size="14" aria-hidden="true" />
                 </button>
                 <button
+                  v-else-if="Number(transaction.bedrag) > 0 &&
+                    !transaction.verkoopfactuur_id && !transaction.inkoopfactuur_id &&
+                    !transaction.verdeling_actief &&
+                    allocationCandidatesFor(transaction).length > 0"
+                  type="button"
+                  class="table-action inline-flex h-5 items-center justify-center px-2"
+                  :aria-label="`Facturen selecteren voor bankregel ${transaction.bank_referentie}`"
+                  title="Facturen voor deze betaling selecteren"
+                  @click="openAllocation(transaction)">
+                  <Link2 :size="14" aria-hidden="true" /> Facturen
+                </button>
+                <button
                   v-if="
                     transaction.verkoopfactuur_id ||
-                    transaction.inkoopfactuur_id
+                    transaction.inkoopfactuur_id ||
+                    transaction.verdeling_actief
                   "
                   type="button"
                   class="table-action inline-flex h-5 w-9 items-center justify-center"
@@ -678,7 +759,8 @@ async function handleBankXmlFile(event) {
                   class="table-action inline-flex h-5 w-9 items-center justify-center"
                   :disabled="
                     transaction.verkoopfactuur_id ||
-                    transaction.inkoopfactuur_id
+                    transaction.inkoopfactuur_id ||
+                    transaction.verdeling_actief
                   "
                   :aria-label="`Bankboeking ${transaction.journaalpost_id} aanpassen`"
                   :title="`Bankboeking ${transaction.journaalpost_id} aanpassen`"
@@ -690,7 +772,8 @@ async function handleBankXmlFile(event) {
                   class="table-action inline-flex h-5 w-9 items-center justify-center text-[#a46e48]"
                   :disabled="
                     transaction.verkoopfactuur_id ||
-                    transaction.inkoopfactuur_id
+                    transaction.inkoopfactuur_id ||
+                    transaction.verdeling_actief
                   "
                   :aria-label="`Bankboeking ${transaction.journaalpost_id} verwijderen`"
                   :title="`Bankboeking ${transaction.journaalpost_id} verwijderen`"
@@ -726,6 +809,71 @@ async function handleBankXmlFile(event) {
         </p>
       </div>
     </section>
+
+    <div
+      v-if="allocationTransaction"
+      class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+      @click.self="closeAllocation">
+      <section
+        class="modal-card bg-(--color-backdrop) w-full max-w-xl rounded-2xl p-6 shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="allocation-title">
+        <div class="mb-4 flex items-center justify-between gap-4">
+          <h2 id="allocation-title" class="text-lg font-semibold">Factuurbetaling verdelen</h2>
+          <button type="button" aria-label="Sluiten" :disabled="allocationSaving" @click="closeAllocation">×</button>
+        </div>
+        <p class="mb-3 text-sm">
+          Selecteer de volledig betaalde verkoopfacturen van deze debiteur.
+          Het totaal moet overeenkomen met de bankbetaling van {{ money(Number(allocationTransaction.bedrag)) }}.
+          Een tegenboeking op X wordt hierbij naar de debiteurenrekening verplaatst.
+        </p>
+        <p v-if="!allocationTransaction.tegenpartij_externe_id" class="mb-3 text-sm text-[#a46e48]" role="alert">
+          Koppel eerst de banktegenpartij aan de juiste externe.
+        </p>
+        <p v-else-if="!allocationCandidates.length" class="mb-3 text-sm text-[#a46e48]">
+          Geen openstaande verkoopfacturen voor deze debiteur gevonden.
+        </p>
+        <div v-else class="max-h-64 space-y-2 overflow-y-auto">
+          <label
+            v-for="invoice in allocationCandidates"
+            :key="invoice.id"
+            class="flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">
+            <span class="flex items-center gap-2">
+              <input v-model="allocationInvoiceIds" type="checkbox" :value="invoice.id" :disabled="allocationSaving" />
+              {{ invoice.number }} · {{ invoice.customer }}
+            </span>
+            <span class="whitespace-nowrap">{{ money(invoice.amount) }}</span>
+          </label>
+        </div>
+        <p class="mt-4 text-sm">
+          Geselecteerd: {{ money(allocationTotalCents / 100) }} ·
+          Verschil: {{ money(allocationDifferenceCents / 100) }}
+        </p>
+        <label
+          v-if="allocationInvoiceIds.length && allocationDifferenceCents !== 0 &&
+            Math.abs(allocationDifferenceCents) <= 10"
+          class="mt-3 flex items-start gap-2 text-sm">
+          <input v-model="allocationWriteOff" type="checkbox" :disabled="allocationSaving" />
+          Boek dit verschil af op VSCH.
+        </label>
+        <p v-else-if="allocationInvoiceIds.length && Math.abs(allocationDifferenceCents) > 10" class="mt-2 text-xs text-[#a46e48]">
+          Het verschil mag maximaal € 0,10 zijn. Deelbetalingen worden nog niet ondersteund.
+        </p>
+        <div class="mt-5 flex justify-end gap-2 border-t pt-4">
+          <button type="button" class="h-5 rounded-lg border px-3 text-xs" :disabled="allocationSaving" @click="closeAllocation">
+            Annuleren
+          </button>
+          <button
+            type="button"
+            class="primary-button h-5 rounded-lg px-4 text-xs"
+            :disabled="!canSaveAllocation || allocationSaving"
+            @click="saveAllocation">
+            {{ allocationSaving ? "Koppelen..." : "Facturen als betaald koppelen" }}
+          </button>
+        </div>
+      </section>
+    </div>
 
     <div
       v-if="manualPaymentTransaction"

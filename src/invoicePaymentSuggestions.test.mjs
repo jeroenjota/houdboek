@@ -56,6 +56,28 @@ test("suggests a fully booked sales invoice payment with exact reference, amount
   }]);
 });
 
+test("does not suggest a bank payment for an invoice already settled against journal entries", () => {
+  const partiallySettledInvoice = {
+    ...salesInvoice,
+    hasJournalSettlements: true,
+  };
+  const options = {
+    salesInvoices: [partiallySettledInvoice],
+    purchaseInvoices: [],
+    journalEntries: salesEntries,
+    accounts,
+  };
+
+  assert.deepEqual(findInvoicePaymentSuggestions({
+    bankTransactions: [salesBankTransaction],
+    ...options,
+  }), []);
+  assert.deepEqual(
+    findManualInvoicePaymentCandidates(salesBankTransaction, options),
+    [],
+  );
+});
+
 test("does not suggest a substring reference, wrong amount, or unmatched journal line", () => {
   const suggestions = findInvoicePaymentSuggestions({
     bankTransactions: [
@@ -189,6 +211,7 @@ test("suggests and caps payment differences at ten cents", () => {
     ],
     accounts,
   });
+
   assert.equal(overpaymentSuggestions.length, 1);
   assert.equal(overpaymentSuggestions[0].bankAmount, 121.03);
   assert.equal(overpaymentSuggestions[0].difference, 0.03);
@@ -221,4 +244,19 @@ test("suggests and caps payment differences at ten cents", () => {
     ],
     accounts,
   }), []);
+});
+
+test("een reeds verdeelde bankbetaling wordt niet opnieuw voorgesteld", () => {
+  const transaction = { ...salesBankTransaction, verdeling_actief: true };
+  const options = {
+    salesInvoices: [salesInvoice],
+    purchaseInvoices: [],
+    journalEntries: salesEntries,
+    accounts,
+  };
+  assert.deepEqual(findInvoicePaymentSuggestions({
+    bankTransactions: [transaction],
+    ...options,
+  }), []);
+  assert.deepEqual(findManualInvoicePaymentCandidates(transaction, options), []);
 });
