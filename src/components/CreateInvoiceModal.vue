@@ -179,11 +179,13 @@ function addDiscountLine() {
           /></label>
           <label class="form-label"
             >Factuurnummer<input
-              v-model="invoiceForm.number"
-              readonly
+              v-model.trim="invoiceForm.number"
+              :readonly="!editingInvoice || editingInvoice.statusCode !== 'draft'"
+              :required="!!editingInvoice"
+              maxlength="27"
               :placeholder="editingInvoiceNumber ? '' : 'Wordt toegekend bij boeken'"
               class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
-          /></label>
+          /><span v-if="editingInvoice?.statusCode === 'draft'" class="text-xs">Kies een uniek, opvolgend factuurnummer.</span></label>
           <label class="form-label"
             >E-mailadres<input
               v-model="invoiceForm.email"

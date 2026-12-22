@@ -592,6 +592,43 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     };
     const createdCommissionInvoice = await request("/facturen", "POST", commissionInvoice);
     assert.equal(createdCommissionInvoice.status, 201);
+    const invoicePath = `/facturen/${createdInvoice.body.id}`;
+    assert.equal((await request(invoicePath, "PATCH", { ...invoice, factuurnummer: "26-002" })).status, 409);
+    assert.equal((await request(invoicePath, "PATCH", { ...invoice, factuurnummer: " " })).status, 400);
+    assert.equal((await request(invoicePath, "PATCH", { ...invoice, factuurnummer: "A".repeat(28) })).status, 400);
+    assert.equal((await request(invoicePath, "PATCH", { ...invoice, factuurnummer: "26/005" })).status, 400);
+    const changedNumber = await request(invoicePath, "PATCH", { ...invoice, factuurnummer: "26-005" });
+    assert.equal(changedNumber.status, 200);
+    assert.equal(changedNumber.body.journaalpost_id, createdInvoice.body.journaalpost_id);
+    const [[renumberedPosting]] = await connection.query(
+      `SELECT f.factuurnummer, j.boeknummer, j.referentie,
+              (SELECT omschrijving FROM journaalregels WHERE journaalpost_id = j.id AND regelnummer = 1) AS omschrijving
+       FROM facturen f JOIN journaalposten j ON j.id = f.journaalpost_id WHERE f.id = ?`,
+      [createdInvoice.body.id],
+    );
+    assert.equal(renumberedPosting.factuurnummer, "26-005");
+    assert.equal(renumberedPosting.boeknummer, "VF-26-005");
+    assert.equal(renumberedPosting.referentie, "26-005");
+    assert.equal(renumberedPosting.omschrijving, "Verkoopfactuur 26-005");
+    const [conflictingPosting] = await connection.query(
+      "INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving) VALUES ('2026-04-02', 'VF-26-006', 'Bestaande boeking')",
+    );
+    assert.equal((await request(invoicePath, "PATCH", { ...invoice, factuurnummer: "26-006" })).status, 409);
+    const [[afterConflict]] = await connection.query(
+      "SELECT factuurnummer, journaalpost_id FROM facturen WHERE id = ?",
+      [createdInvoice.body.id],
+    );
+    assert.equal(afterConflict.factuurnummer, "26-005");
+    assert.equal(afterConflict.journaalpost_id, createdInvoice.body.journaalpost_id);
+    await connection.query("DELETE FROM journaalposten WHERE id = ?", [conflictingPosting.insertId]);
+    const [referencedPosting] = await connection.query(
+      "INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving, referentie) VALUES ('2026-04-02', 'REF-TEST', 'Referentie', '26-005')",
+    );
+    assert.equal((await request(invoicePath, "PATCH", invoice)).status, 409);
+    await connection.query("UPDATE journaalposten SET referentie = '26-001' WHERE id = ?", [referencedPosting.insertId]);
+    assert.equal((await request(invoicePath, "PATCH", invoice)).status, 409);
+    await connection.query("DELETE FROM journaalposten WHERE id = ?", [referencedPosting.insertId]);
+    assert.equal((await request(invoicePath, "PATCH", invoice)).status, 200);
     const [[commissionInvoicePosting]] = await connection.query(
       "SELECT omschrijving FROM journaalposten WHERE id = ?",
       [createdCommissionInvoice.body.journaalpost_id],
@@ -663,8 +700,11 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     );
     assert.equal(openedInvoice.status, "open");
     assert.equal(openedInvoice.betaaldatum, null);
+    assert.equal((await request(`/facturen/${id}`, "PATCH", { ...invoice, factuurnummer: "26-005", status: "open" })).status, 409);
+    assert.equal((await request(`/facturen/${id}`, "PATCH", invoice)).status, 409);
     const updated = {
       ...invoice,
+      status: "open",
       boekcode: "D17",
       subtotaal: 200,
       btw_totaal: 42,
@@ -759,12 +799,12 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
       "DELETE",
     );
     assert.equal(unlinkedSalesPayment.status, 200);
-    assert.equal(unlinkedSalesPayment.body.status, "draft");
+    assert.equal(unlinkedSalesPayment.body.status, "open");
     const [[reopenedSalesInvoice]] = await connection.query(
       "SELECT status, betaaldatum FROM facturen WHERE id = ?",
       [id],
     );
-    assert.equal(reopenedSalesInvoice.status, "draft");
+    assert.equal(reopenedSalesInvoice.status, "open");
     assert.equal(reopenedSalesInvoice.betaaldatum, null);
     await connection.query(
       "UPDATE banktransacties SET omschrijving = 'Betaling zonder kenmerk' WHERE id = ?",

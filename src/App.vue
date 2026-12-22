@@ -1003,18 +1003,25 @@ async function addInvoice() {
     invoiceFormError.value = "De boekcode mag maximaal 3 tekens bevatten.";
     return;
   }
-  const number = editingInvoice?.number ?? nextInvoiceNumber();
+  const number = editingInvoice ? invoiceForm.value.number.trim() : nextInvoiceNumber();
   if (!number) {
     if (!invoiceFormError.value) {
-      invoiceFormError.value = "Het volgende factuurnummer kon niet worden bepaald. Controleer de factuurdatum en boekingsinstellingen.";
+      invoiceFormError.value = editingInvoice
+        ? "Vul een factuurnummer in."
+        : "Het volgende factuurnummer kon niet worden bepaald. Controleer de factuurdatum en boekingsinstellingen.";
     }
     return;
   }
+  if (editingInvoice && number !== editingInvoice.number &&
+      (number.length > 27 || /[\s,;/|]/.test(number))) {
+    invoiceFormError.value = "Het factuurnummer mag maximaal 27 tekens bevatten, zonder spaties, komma's, puntkomma's, schuine strepen of verticale strepen.";
+    return;
+  }
   if (
-    !number ||
     invoices.value.some(
       (invoice) =>
-        invoice.number === number && invoice.number !== editingInvoice?.number,
+        invoice.number.toLocaleLowerCase("nl-NL") === number.toLocaleLowerCase("nl-NL") &&
+        invoice !== editingInvoice,
     )
   ) {
     invoiceFormError.value = "Vul een uniek factuurnummer in.";
@@ -1039,7 +1046,7 @@ async function addInvoice() {
     editingInvoice &&
     ((postingIndex < 0 && editingInvoice.isReconstructed) ||
       (postingIndex >= 0 && !editingInvoice.isReconstructed &&
-        ledgerEntries.value[postingIndex].invoiceNumber !== number))
+        ledgerEntries.value[postingIndex].invoiceNumber !== editingInvoice.number))
   ) {
     invoiceFormError.value =
       "De bijbehorende grootboekboeking ontbreekt of hoort bij een andere factuur.";
@@ -1184,7 +1191,7 @@ async function addInvoice() {
   };
   if (editingInvoice) {
     const invoiceIndex = invoices.value.findIndex(
-      (invoice) => invoice.number === number,
+      (invoice) => invoice.number === editingInvoice.number,
     );
     if (invoiceIndex < 0) {
       invoiceFormError.value =

@@ -3921,7 +3921,7 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
     ontvanger_email,
     factuurdatum,
     vervaldatum,
-    status = "draft",
+    status,
     subtotaal,
     btw_totaal,
     totaal,
@@ -3930,7 +3930,8 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
   if (!Number.isInteger(id) || id < 1) {
     return res.status(400).json({ fout: "Ongeldig factuurnummer." });
   }
-  if (!factuurnummer || !klant_id || !validDate(factuurdatum) ||
+  if (typeof factuurnummer !== "string" || !factuurnummer.trim() ||
+      factuurnummer !== factuurnummer.trim() || !klant_id || !validDate(factuurdatum) ||
       (vervaldatum != null && vervaldatum !== "" && !validDate(vervaldatum))) {
     return res.status(400).json({ fout: "Vul een factuurnummer, klant en geldige factuur- en vervaldatum in." });
   }
@@ -3953,17 +3954,31 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
       await connection.rollback();
       return res.status(409).json({ fout: "Een interne platformboeking kan alleen via de platformtourboeking worden aangepast." });
     }
-    if (existingInvoices[0].factuurnummer !== factuurnummer) {
+    const existingInvoice = existingInvoices[0];
+    const numberChanged = existingInvoice.factuurnummer !== factuurnummer;
+    if (status !== undefined && status !== existingInvoice.status) {
       await connection.rollback();
-      return res.status(409).json({ fout: "Het factuurnummer kan niet worden gewijzigd." });
+      return res.status(409).json({ fout: "De factuurstatus is gewijzigd. Ververs de pagina en probeer opnieuw." });
+    }
+    if (numberChanged && existingInvoice.status !== "draft") {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Alleen het nummer van een conceptfactuur kan worden gewijzigd." });
+    }
+    if (numberChanged && (factuurnummer.length > 27 || /[\s,;/|]/.test(factuurnummer))) {
+      await connection.rollback();
+      return res.status(400).json({ fout: "Het factuurnummer mag maximaal 27 tekens bevatten, zonder spaties, komma's, puntkomma's, schuine strepen of verticale strepen." });
     }
     if (existingInvoices[0].status === "paid" ||
         await invoiceHasJournalSettlements(connection, "verkoop", id) ||
         (existingInvoices[0].journaalpost_id !== null &&
           await postingHasInvoiceSettlements(connection, existingInvoices[0].journaalpost_id)) ||
-        await otherPostingReferencesInvoice(connection, factuurnummer, existingInvoices[0].journaalpost_id)) {
+        await otherPostingReferencesInvoice(connection, existingInvoice.factuurnummer, existingInvoice.journaalpost_id)) {
       await connection.rollback();
       return res.status(409).json({ fout: "Ontkoppel eerst betalingen en journaalpostafboekingen voordat je de factuur aanpast." });
+    }
+    if (numberChanged && await otherPostingReferencesInvoice(connection, factuurnummer, existingInvoice.journaalpost_id)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Het nieuwe factuurnummer wordt al gebruikt als verwijzing in een andere journaalpost." });
     }
     if (existingInvoices[0].gereconstrueerd && existingInvoices[0].status === "unknown") {
       await connection.rollback();
@@ -4038,7 +4053,7 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
     await connection.execute(
       `UPDATE facturen
        SET factuurnummer = ?, klant_id = ?, ontvanger_email = ?,
-           factuurdatum = ?, vervaldatum = ?, status = ?, subtotaal = ?,
+           factuurdatum = ?, vervaldatum = ?, subtotaal = ?,
            btw_totaal = ?, totaal = ?, journaalpost_id = ?
        WHERE id = ?`,
       [
@@ -4047,7 +4062,6 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
         ontvanger_email || null,
         factuurdatum,
         vervaldatum || null,
-        status,
         subtotaal || 0,
         btw_totaal || 0,
         totaal || 0,
