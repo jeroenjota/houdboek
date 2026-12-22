@@ -13,7 +13,6 @@ const {
   invoices,
   addInvoice,
   invoiceForm,
-  updateInvoiceNumber,
   updateInvoiceEmail,
   customers,
   openInvoiceExternalModal,
@@ -176,14 +175,13 @@ function addDiscountLine() {
               v-model="invoiceForm.date"
               required
               type="date"
-              @change="updateInvoiceNumber"
               class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
           /></label>
           <label class="form-label"
             >Factuurnummer<input
               v-model="invoiceForm.number"
-              required
               readonly
+              :placeholder="editingInvoiceNumber ? '' : 'Wordt toegekend bij boeken'"
               class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
           /></label>
           <label class="form-label"

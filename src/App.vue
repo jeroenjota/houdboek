@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, provide, reactive, ref, watch } from "vue";
+import { computed, onMounted, provide, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   ArrowLeft,
@@ -917,12 +917,9 @@ async function removeInvoice(invoiceNumber) {
 function resetInvoiceForm() {
   editingInvoiceNumber.value = "";
   const date = new Date().toISOString().slice(0, 10);
-  const nextNumber = nextInvoiceNumber(date);
-  invoiceFormError.value = nextNumber
-    ? ""
-    : "Het volgende factuurnummer kon niet worden bepaald. Controleer de boekingsinstellingen.";
+  invoiceFormError.value = "";
   invoiceForm.value = {
-    number: nextNumber,
+    number: "",
     bookCode: "",
     customerId: "",
     email: "",
@@ -961,21 +958,8 @@ function nextInvoiceNumber(date = invoiceForm.value.date) {
   }
 }
 
-function updateInvoiceNumber() {
-  if (editingInvoiceNumber.value) return;
-  invoiceFormError.value = "";
-  invoiceForm.value.number = nextInvoiceNumber();
-}
-
-watch([accountRoleSettingsLoading, purchaseInvoicesLoading], () => {
-  if (showInvoiceModal.value && !editingInvoiceNumber.value && !invoiceForm.value.number &&
-      !accountRoleSettingsLoading.value && !purchaseInvoicesLoading.value &&
-      !accountRoleSettingsLoadError.value && !purchaseInvoicesLoadError.value) {
-    updateInvoiceNumber();
-  }
-});
-
 async function addInvoice() {
+  invoiceFormError.value = "";
   if (!editingInvoiceNumber.value && (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value ||
       purchaseInvoicesLoading.value || purchaseInvoicesLoadError.value)) {
     invoiceFormError.value = "De instellingen of inkoopfacturen zijn niet geladen. Controleer de gegevens en probeer opnieuw.";
@@ -1019,9 +1003,11 @@ async function addInvoice() {
     invoiceFormError.value = "De boekcode mag maximaal 3 tekens bevatten.";
     return;
   }
-  const number = editingInvoice?.number ?? invoiceForm.value.number.trim();
-  if (!editingInvoice && (!number || number !== nextInvoiceNumber())) {
-    invoiceFormError.value = "Het factuurnummer is niet actueel. Controleer de factuurdatum en probeer opnieuw.";
+  const number = editingInvoice?.number ?? nextInvoiceNumber();
+  if (!number) {
+    if (!invoiceFormError.value) {
+      invoiceFormError.value = "Het volgende factuurnummer kon niet worden bepaald. Controleer de factuurdatum en boekingsinstellingen.";
+    }
     return;
   }
   if (
@@ -3101,7 +3087,6 @@ provide("bookkeeping", {
   removeInvoice,
   resetInvoiceForm,
   nextInvoiceNumber,
-  updateInvoiceNumber,
   addInvoice,
   addExternal,
   addJournalLine,

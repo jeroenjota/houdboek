@@ -76,7 +76,6 @@ const dueDate = computed(() => {
     return "";
   }
 });
-const invoiceNumber = computed(() => nextInvoiceNumber(form.value.date));
 const totals = computed(() => {
   const cents = (value) => {
     const number = Number(value);
@@ -156,7 +155,8 @@ async function save() {
       throw new Error(platformTourBookingLoadError.value);
     }
     if (!selectedPlatform.value) throw new Error("Selecteer een platform/debiteur.");
-    if (!invoiceNumber.value) throw new Error("Het volgende factuurnummer kon niet worden bepaald.");
+    const invoiceNumber = nextInvoiceNumber(form.value.date);
+    if (!invoiceNumber) throw new Error("Het volgende factuurnummer kon niet worden bepaald.");
     if (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value) {
       throw new Error("De boekhoudinstellingen zijn niet beschikbaar.");
     }
@@ -183,7 +183,7 @@ async function save() {
     }
 
     await createPlatformTourBooking({
-      factuurnummer: invoiceNumber.value,
+      factuurnummer: invoiceNumber,
       klant_id: Number(form.value.platformId),
       factuurdatum: form.value.date,
       vervaldatum: dueDate.value,
@@ -261,7 +261,7 @@ watch(() => props.open, async (open) => {
             <input v-model="form.date" class="form-input" type="date" required />
           </label>
           <label class="form-label">Intern factuurnummer
-            <input :value="invoiceNumber || 'Niet beschikbaar'" class="form-input" readonly />
+            <input class="form-input" readonly placeholder="Wordt toegekend bij boeken" />
           </label>
           <label class="form-label lg:col-span-2">Tour / omschrijving
             <input v-model.trim="form.description" class="form-input" maxlength="255" required />
