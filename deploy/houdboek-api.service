@@ -1,0 +1,18 @@
+[Unit]
+Description=Houdboek API
+After=network.target mariadb.service
+Wants=mariadb.service
+
+[Service]
+Type=simple
+User=jeroen
+Group=jeroen
+WorkingDirectory=/home/jeroen/apps/houdboek/current
+EnvironmentFile=/etc/houdboek/api.env
+ExecStart=/opt/houdboek/node/bin/node /home/jeroen/apps/houdboek/current/server/index.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

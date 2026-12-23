@@ -4850,4 +4850,5 @@ app.use((error, _req, res, _next) => {
 });
 
 const port = Number(process.env.API_PORT || 3001);
-app.listen(port, () => console.log(`Houdboek API listening on http://localhost:${port}`));
+const host = process.env.API_HOST || undefined;
+app.listen(port, host, () => console.log(`Houdboek API listening on ${host || "all interfaces"}:${port}`));
