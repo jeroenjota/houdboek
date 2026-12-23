@@ -18,7 +18,13 @@ Het script bouwt de huidige lokale broncode, uploadt een nieuwe release naar
 `/home/jeroen/apps/houdboek/releases`, installeert de dependencies op de Pi en
 start de API opnieuw. Pas na een geslaagde databasecontrole wordt de webversie
 onder `/var/www/houdboek/releases` actief gemaakt. Eerdere releases blijven
-bewaard. Het script voert geen databasemigraties uit en maakt geen back-up.
+alleen voor de huidige en de vorige werkende versie bewaard; oudere releases
+worden na een geslaagde uitrol verwijderd. Het script voorkomt gelijktijdige
+deploys met `/home/jeroen/apps/houdboek/.deploy-lock`. Blijft die map na een
+onderbreking staan, controleer dan eerst dat er geen deploy actief is en
+verwijder daarna de lege map handmatig.
+
+Het script voert geen databasemigraties uit en maakt geen back-up.
 Controleer migraties en maak eerst een herstelbare back-up als de database
 voor een nieuwe versie moet worden aangepast.
 

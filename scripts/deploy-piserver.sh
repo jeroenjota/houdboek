@@ -14,9 +14,25 @@ fi
 trap 'rm -rf -- .houdboek-deploy' EXIT
 npm run build -- --outDir .houdboek-deploy
 
+if ! ssh "${ssh_options[@]}" "$server" 'mkdir "$HOME/apps/houdboek/.deploy-lock"'; then
+  echo "Deploy vergrendeld: controleer of er al een deploy actief is." >&2
+  exit 1
+fi
+cleanup() {
+  status=$?
+  trap - EXIT
+  if ! ssh "${ssh_options[@]}" "$server" 'rmdir "$HOME/apps/houdboek/.deploy-lock"'; then
+    echo "De deployvergrendeling kon niet worden verwijderd." >&2
+    status=1
+  fi
+  rm -rf -- .houdboek-deploy
+  exit "$status"
+}
+trap cleanup EXIT
+
 release="$(ssh "${ssh_options[@]}" "$server" \
   'mkdir -p "$HOME/apps/houdboek/releases" && mktemp -d "$HOME/apps/houdboek/releases/release-XXXXXXXXXX"')"
-ssh "${ssh_options[@]}" "$server" "mkdir -p '$release/server' '$release/src'"
+ssh "${ssh_options[@]}" "$server" "mkdir -p '$release/server' '$release/src' '$release/scripts'"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
   package.json package-lock.json "$server:$release/"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
@@ -24,6 +40,8 @@ rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
   "$server:$release/server/"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
   src/invoiceNumber.mjs "$server:$release/src/"
+rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
+  scripts/prune-piserver-releases.cjs "$server:$release/scripts/"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
   .houdboek-deploy/ "$server:$release/dist/"
 
@@ -70,6 +88,10 @@ if ! sudo -A mv -Tf /var/www/houdboek/current.new /var/www/houdboek/current; the
   sudo -A rm -f /var/www/houdboek/current.new
   rollback_api
   echo "Webversie activeren mislukt; de API is teruggezet." >&2
+  exit 1
+fi
+if ! sudo -A /opt/houdboek/node/bin/node "$release/scripts/prune-piserver-releases.cjs" "$release" "$previous"; then
+  echo "De nieuwe versie is actief, maar oude releases konden niet worden opgeruimd." >&2
   exit 1
 fi
 printf 'Deploy gereed: %s\n' "$release_id"
