@@ -28,6 +28,34 @@ Het script voert geen databasemigraties uit en maakt geen back-up.
 Controleer migraties en maak eerst een herstelbare back-up als de database
 voor een nieuwe versie moet worden aangepast.
 
+### Boekjaren
+
+Migratie `028_boekjaren.sql` volgt op migratie 027. Maak eerst een versleutelde
+back-up en controleer dat deze kan worden teruggezet; de migratie bevat
+schemawijzigingen die niet automatisch worden teruggedraaid. Test de migratie
+en MariaDB-compatibiliteit eerst buiten productie. Het deployscript voert de
+migratie niet uit.
+
+Migratie `029_boekjaar_beginstanden.sql` volgt op migratie 028. Maak opnieuw
+een back-up. De bestaande beginstanden worden aan het actieve boekjaar
+gekoppeld; daarna worden beginstanden afzonderlijk per boekjaar opgeslagen.
+
+Het actieve kalenderjaar geldt voor alle apparaten en wordt bij Instellingen
+gekozen. Jaarafsluiting en het overzetten van beginstanden naar een nieuw
+boekjaar gebruiken de beginstanden van dat jaar. Voor een nieuw of historisch
+boekjaar kun je de beginstanden per rekening invoeren en in Grootboek controleren
+en activeren. De openingsbalans moet in evenwicht zijn; W&V-rekeningen hebben
+geen beginstand en debiteuren/crediteuren moeten per externe aansluiten.
+Bij de jaarafsluitingsproefberekening kun je de voorgestelde eindstanden
+overnemen als beginstanden van het volgende boekjaar. Dit vervangt eventuele
+beginstanden van dat volgende jaar na bevestiging. Openstaande facturen uit
+oudere jaren kunnen nog met een boeking uit het actieve jaar worden betaald.
+
+Instellingen bevat een proefberekening van het jaarresultaat en de voorgestelde
+beginbalans, inclusief relatiesaldi. Die controleert onder meer of de
+beginbalans, journaalposten en externe beginstanden aansluiten. De berekening
+is een momentopname en wijzigt of sluit niets af.
+
 ## Toegang
 
 Open `https://192.168.178.10/`. Apache accepteert alleen clients uit

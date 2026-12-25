@@ -3,6 +3,47 @@ const assert = require("node:assert/strict");
 
 const helper = import("./overviewData.mjs");
 
+test("begrens het overzicht tot het gekozen boekjaar", async () => {
+  const { calculateOverviewData } = await helper;
+  const data = calculateOverviewData({
+    now: new Date(2027, 2, 1),
+    fiscalYear: 2026,
+    ledgerAccounts: [
+      { code: "BANK", category: "BALANS", normalSide: "debit", beginningBalance: 100 },
+      { code: "OMZ", category: "W&V", normalSide: "credit" },
+    ],
+    ledgerEntries: [
+      { date: "2025-12-31", lines: [{ account: "BANK", debit: 10 }] },
+      { date: "2026-01-01", lines: [{ account: "BANK", debit: 20 }, { account: "OMZ", credit: 20 }] },
+      { date: "2027-01-01", lines: [{ account: "BANK", debit: 30 }, { account: "OMZ", credit: 30 }] },
+    ],
+    bankTransactions: [
+      { id: 1, boekdatum: "2026-12-31", bedrag: 20 },
+      { id: 2, boekdatum: "2027-01-01", bedrag: 30 },
+    ],
+    invoices: [
+      { number: "oud", dateIso: "2026-12-31" },
+      { number: "nieuw", dateIso: "2027-01-01" },
+    ],
+  });
+  assert.equal(data.yearRevenue, 20);
+  assert.equal(data.balanceTotals.currentDebit, 120);
+  assert.deepEqual(data.recentTransactions.map((row) => row.id), [1]);
+  assert.deepEqual(data.recentInvoices.map((row) => row.number), ["oud"]);
+});
+
+test("toont geen balans als het boekjaar nog niet is geïnitialiseerd", async () => {
+  const { calculateOverviewData } = await helper;
+  const data = calculateOverviewData({
+    fiscalYear: 2027,
+    openingBalancesAvailable: false,
+    ledgerAccounts: [{ code: "BANK", category: "BALANS", normalSide: "debit", beginningBalance: 100 }],
+    ledgerEntries: [{ date: "2027-01-01", lines: [{ account: "BANK", debit: 20 }] }],
+  });
+  assert.equal(data.balanceTotals.beginningDebit, undefined);
+  assert.equal(data.balanceTotals.currentDebit, undefined);
+});
+
 test("berekent omzet, maanduitgaven, open facturen en btw uit boekingen", async () => {
   const { calculateOverviewData, createVatQuarterClosingJournal } = await helper;
   const data = calculateOverviewData({
@@ -63,9 +104,9 @@ test("berekent omzet, maanduitgaven, open facturen en btw uit boekingen", async 
     beginningDebit: 1000,
     beginningCredit: 425,
     beginningBalance: 575,
-    currentDebit: 1250,
-    currentCredit: 712,
-    currentBalance: 538,
+    currentDebit: 1050,
+    currentCredit: 492,
+    currentBalance: 558,
   });
   assert.equal(data.openAmount, 200);
   assert.equal(data.openInvoiceCount, 2);

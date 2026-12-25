@@ -1,6 +1,7 @@
 <script setup>
 import { computed, inject, ref, watch } from "vue";
 import { Building2 } from "@lucide/vue";
+import FiscalYearClosingPreviewModal from "../components/FiscalYearClosingPreviewModal.vue";
 import FooterInfo from "../components/FooterInfo.vue";
 
 const {
@@ -12,7 +13,9 @@ const {
   companyDetailsLoadError,
   ledgerAccounts,
   updateAccountRoleSettings,
+  carryForwardOpeningBalances,
   updateCompanyDetails,
+  previewFiscalYearClosing,
 } = inject("bookkeeping");
 
 const form = ref({ ...companyDetails.value });
@@ -22,7 +25,6 @@ const accountRoleForm = ref({
   fiscalYear: new Date().getFullYear(),
   invoiceStartNumber: 1,
   paymentTermDays: null,
-  salesAccountIds: [],
 });
 const dirty = ref(false);
 const saving = ref(false);
@@ -31,15 +33,86 @@ const accountRoleSettingsSaving = ref(false);
 const readingLogo = ref(false);
 const formError = ref("");
 const accountRoleSettingsError = ref("");
+const closingResultAccountId = ref("");
+const closingPreview = ref(null);
+const closingPreviewError = ref("");
+const closingPreviewLoading = ref(false);
+const showClosingPreviewModal = ref(false);
+const carryingForward = ref(false);
+const carryForwardError = ref("");
+let closingPreviewVersion = 0;
+const closingResultAccounts = computed(() =>
+  ledgerAccounts.filter(
+    (account) => account.category === "BALANS" && !account.externalRequired,
+  ),
+);
+const closingResultAccount = computed(() =>
+  ledgerAccounts.find(
+    (account) => String(account.id) === String(closingResultAccountId.value),
+  ),
+);
+
+watch(
+  [() => accountRoleSettings.value.fiscalYear, closingResultAccountId],
+  () => {
+    closingPreviewVersion += 1;
+    closingPreview.value = null;
+    closingPreviewError.value = "";
+    carryForwardError.value = "";
+    closingPreviewLoading.value = false;
+    showClosingPreviewModal.value = false;
+  },
+);
+
+async function loadClosingPreview() {
+  const version = ++closingPreviewVersion;
+  closingPreviewLoading.value = true;
+  closingPreview.value = null;
+  closingPreviewError.value = "";
+  try {
+    const preview = await previewFiscalYearClosing(
+      accountRoleSettings.value.fiscalYear,
+      closingResultAccountId.value,
+    );
+    if (version === closingPreviewVersion) {
+      closingPreview.value = preview;
+      showClosingPreviewModal.value = true;
+    }
+  } catch (error) {
+    if (version === closingPreviewVersion)
+      closingPreviewError.value = error.message;
+  } finally {
+    if (version === closingPreviewVersion) closingPreviewLoading.value = false;
+  }
+}
+
+async function saveNextYearOpeningBalances() {
+  if (!closingPreview.value) return;
+  carryingForward.value = true;
+  carryForwardError.value = "";
+  try {
+    const saved = await carryForwardOpeningBalances(
+      closingPreview.value.nextYear,
+      closingResultAccountId.value,
+    );
+    if (saved) showClosingPreviewModal.value = false;
+  } catch (error) {
+    carryForwardError.value = error.message;
+  } finally {
+    carryingForward.value = false;
+  }
+}
 const vatSettingsMismatch = computed(() => {
   const { inputVatAccountId, outputVatAccountId, configured } =
     accountRoleSettings.value;
   const accountForId = (id) =>
     ledgerAccounts.find((account) => String(account.id) === String(id));
   const hasVatSetting = Boolean(inputVatAccountId || outputVatAccountId);
-  return inputVatAccountId !== outputVatAccountId ||
+  return (
+    inputVatAccountId !== outputVatAccountId ||
     (hasVatSetting && accountForId(inputVatAccountId)?.code !== "BTWX") ||
-    (configured && !hasVatSetting);
+    (configured && !hasVatSetting)
+  );
 });
 
 watch(
@@ -55,14 +128,14 @@ watch(
   (settings) => {
     if (!accountRoleSettingsDirty.value) {
       accountRoleForm.value = {
-        vatAccountId: settings.inputVatAccountId === settings.outputVatAccountId
-          ? settings.inputVatAccountId
-          : "",
+        vatAccountId:
+          settings.inputVatAccountId === settings.outputVatAccountId
+            ? settings.inputVatAccountId
+            : "",
         bankAccountId: settings.bankAccountId,
         fiscalYear: settings.fiscalYear,
         invoiceStartNumber: settings.invoiceStartNumber,
         paymentTermDays: settings.paymentTermDays,
-        salesAccountIds: [...settings.salesAccountIds],
       };
     }
   },
@@ -132,7 +205,6 @@ async function saveAccountRoleSettings() {
       fiscalYear: saved.fiscalYear,
       invoiceStartNumber: saved.invoiceStartNumber,
       paymentTermDays: saved.paymentTermDays,
-      salesAccountIds: [...saved.salesAccountIds],
     };
     accountRoleSettingsDirty.value = false;
   } catch (error) {
@@ -145,344 +217,443 @@ async function saveAccountRoleSettings() {
 
 <template>
   <div class="flex h-[calc(100dvh-5.25rem)] min-h-0 flex-col">
-    <header class="mb-2 flex shrink-0 flex-wrap items-end justify-between gap-4">
-      <h1 class="text-2xl font-semibold tracking-[-1.1px]">Instellingen</h1>
-    </header>
-
-    <div class="min-h-0 flex-1 space-y-3 overflow-y-auto">
-  <form
-    class="grid grid-cols-1 gap-3 xl:grid-cols-5"
-    @input="dirty = true"
-    @submit.prevent="saveDetails">
-    <section class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) col-span-1 rounded-xl border p-2">
-      <div class="mb-2 flex items-center gap-3">
-        <div>
-          <h2 class="text-(--color-primary) text-base font-semibold">Bedrijf</h2>
-        </div>
-      </div>
-      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <label class="form-label sm:col-span-2">
-          Bedrijfsnaam
-          <input
-            v-model.trim="form.bedrijfsnaam"
-            class="form-input"
-            maxlength="150"
-            autocomplete="organization"
-            required />
-        </label>
-        <label class="form-label sm:col-span-2">
-          Contactpersoon
-          <input
-            v-model.trim="form.contactpersoon"
-            class="form-input"
-            maxlength="150"
-            autocomplete="name" />
-        </label>
-        <label class="form-label">
-          KvK-nummer
-          <input
-            v-model.trim="form.kvk_nummer"
-            class="form-input"
-            maxlength="20"
-            inputmode="numeric" />
-        </label>
-        <label class="form-label">
-          BTW-nummer
-          <input
-            v-model.trim="form.btw_nummer"
-            class="form-input"
-            maxlength="30" />
-        </label>
-      </div>
-    </section>
-    <section class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) col-span-1 rounded-xl border p-2">
-      <h2 class="text-(--color-primary) mb-2 text-base font-semibold">Adres</h2>
-      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <label class="form-label sm:col-span-2">
-          Straat
-          <input
-            v-model.trim="form.straat"
-            class="form-input"
-            maxlength="150"
-            autocomplete="address-line1" />
-        </label>
-        <label class="form-label">
-          Huisnummer
-          <input
-            v-model.trim="form.huisnummer"
-            class="form-input"
-            maxlength="20" />
-        </label>
-        <label class="form-label">
-          Postcode
-          <input
-            v-model.trim="form.postcode"
-            class="form-input"
-            maxlength="16"
-            autocomplete="postal-code" />
-        </label>
-        <label class="form-label">
-          Plaats
-          <input
-            v-model.trim="form.plaats"
-            class="form-input"
-            maxlength="100"
-            autocomplete="address-level2" />
-        </label>
-        <label class="form-label">
-          Land
-          <input
-            v-model.trim="form.land"
-            class="form-input"
-            maxlength="100"
-            autocomplete="country-name" />
-        </label>
-      </div>
-    </section>
-
-
-    <section class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) col-span-1 rounded-xl border p-2">
-      <h2 class="text-(--color-primary) text-base font-semibold">Bedrijfslogo</h2>
-      <p class="text-surface mt-1 text-xs">
-        Logo voor facturen en rapportages. PNG, JPG of WebP, maximaal 1 MB.
-      </p>
-      <div class="mt-4 flex flex-wrap items-center gap-4">
-        <div
-          class="bg-(--color-input-bg) border-(--color-border) flex h-20 w-36 items-center justify-center overflow-hidden rounded-lg border p-2">
-          <img
-            v-if="form.bedrijfslogo"
-            :src="form.bedrijfslogo"
-            alt="Voorbeeld van het bedrijfslogo"
-            class="max-h-full max-w-full object-contain" />
-          <span v-else class="text-xs text-slate-400">Geen logo ingesteld</span>
-        </div>
-        <div class="flex items-center gap-2">
-          <label
-            class="hover:bg-(--color-hover) border-(--color-border) bg-(--color-input-bg) text-(--color-primary) inline-flex h-9 cursor-pointer items-center rounded-lg border px-3 text-xs font-medium">
-            {{ readingLogo ? "Logo lezen..." : "Logo kiezen" }}
-            <input
-              class="sr-only"
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              :disabled="readingLogo"
-              @change="selectLogo" />
-          </label>
-          <button
-            v-if="form.bedrijfslogo"
-            type="button"
-            class="hover:bg-(--color-hover) text-surface h-9 rounded-lg px-3 text-xs font-medium"
-            @click="
-              form.bedrijfslogo = null;
-              dirty = true;
-            ">
-            Verwijderen
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <section class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) col-span-2 rounded-xl border p-2">
-      <h2 class="text-(--color-primary) mb-2 text-base font-semibold">Contact en bank</h2>
-      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <label class="form-label">
-          IBAN
-          <input
-            v-model.trim="form.iban"
-            class="form-input"
-            maxlength="34"
-            autocomplete="off"
-            placeholder="NL00 BANK 0000 0000 00" />
-        </label>
-        <label class="form-label">
-          Telefoon
-          <input
-            v-model.trim="form.telefoon"
-            class="form-input"
-            maxlength="30"
-            type="tel"
-            autocomplete="tel" />
-        </label>
-        <label class="form-label">
-          E-mailadres
-          <input
-            v-model.trim="form.emailadres"
-            class="form-input"
-            maxlength="254"
-            type="email"
-            autocomplete="email" />
-        </label>
-        <label class="form-label">
-          Website
-          <input
-            v-model.trim="form.website"
-            class="form-input"
-            maxlength="255"
-            type="url"
-            placeholder="https://" />
-        </label>
-      </div>
-    <div class="flex items-center justify-center gap-4 xl:col-span-2">
-      <p v-if="companyDetailsLoading" class="text-xs text-slate-400">
-        Gegevens laden...
-      </p>
-      <span v-else></span>
-      <button
-        type="submit"
-        class="primary-button text-(--color-surface) border-(--color-border) mt-6 h-10 rounded-lg border px-4 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-60"
-        :disabled="saving || readingLogo || companyDetailsLoading">
-        {{ saving ? "Opslaan..." : "Bedrijfsgegevens opslaan" }}
-      </button>
-    </div>
-    </section>
-
-    <p
-      v-if="companyDetailsLoadError"
-      class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48] xl:col-span-2">
-      Bedrijfsgegevens konden niet worden geladen:
-      {{ companyDetailsLoadError }} Voer zo nodig migratie
-      <code>002_bedrijfsgegevens.sql</code> uit.
-    </p>
-    <p
-      v-if="formError"
-      class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48] xl:col-span-2">
-      {{ formError }}
-    </p>
-
-  </form>
-
-  <section
-    class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) col-span-1 rounded-xl border p-2">
-    <div class="mb-2">
-      <h2 class="text-(--color-primary) text-base font-semibold">Boekhoud instellingen</h2>
-    </div>
-
-    <form class="space-y-5" @input="accountRoleSettingsDirty = true" @submit.prevent="saveAccountRoleSettings">
-      <div class="grid grid-cols-2 gap-4 sm:grid-cols-11">
-        <label class="form-label">
-          Boekjaar
-          <input
-            v-model.number="accountRoleForm.fiscalYear"
-            class="form-input"
-            type="number"
-            min="2000"
-            max="9999"
-            step="1"
-            required />
-        </label>
-        <label class="form-label">
-          Startnummer
-          <input
-            v-model.number="accountRoleForm.invoiceStartNumber"
-            class="form-input"
-            type="number"
-            min="1"
-            max="999999999"
-            step="1"
-            required />
-        </label>
-        <label class="form-label">
-          Betaaltermijn
-          <input
-            v-model.number="accountRoleForm.paymentTermDays"
-            class="form-input"
-            type="number"
-            min="0"
-            max="65535"
-            step="1"
-            required />
-        </label>
-        <label class="form-label col-span-3">
-          Standaard bankrekening
-          <select v-model="accountRoleForm.bankAccountId" class="form-input">
-            <option value="">Niet ingesteld</option>
-            <option
-              v-for="account in ledgerAccounts.filter((item) => item.category === 'BALANS')"
-              :key="account.id"
-              :value="String(account.id)">
-              {{ account.code }} — {{ account.name }}
-            </option>
-          </select>
-        </label>
-        <label class="form-label col-span-3">
-          Btw-verzamelrekening
-          <select v-model="accountRoleForm.vatAccountId" class="form-input">
-            <option value="">Niet ingesteld</option>
-            <option
-              v-for="account in ledgerAccounts.filter((item) => item.code === 'BTWX' && item.category === 'BALANS' && !item.externalRequired)"
-              :key="account.id"
-              :value="String(account.id)">
-              {{ account.code }} — {{ account.name }}
-            </option>
-          </select>
-        </label>
-      </div>
-      <p v-if="vatSettingsMismatch" class="text-xs text-[#a46e48]">
-        Gebruik BTWX als btw-verzamelrekening voor inkoop en verkoop.
-      </p>
-      <p class="text-xs">
-        Btw op inkoop en verkoop wordt op BTWX geboekt. Gebruik BTWV alleen voor
-        de handmatige kwartaalafsluiting.
-      </p>
-
-      <fieldset>
-        <h2 class="">
-          Verkooprekeningen
-        </h2>
-        <div
-          class="bg-(--color-input-bg) border-(--color-border) mt-3 grid max-h-64 grid-cols-1 gap-x-5 gap-y-2 overflow-y-auto rounded-lg border p-3 sm:grid-cols-2">
-          <label
-            v-for="account in ledgerAccounts"
-            :key="account.id"
-            class="flex min-w-0 items-start gap-2 text-xs text-slate-600">
-            <input
-              v-model="accountRoleForm.salesAccountIds"
-              type="checkbox"
-              :value="String(account.id)"
-              class="mt-0.5 accent-[#54735c]" />
-            <span class="wrap-break-word min-w-0">
-              {{ account.reknr }} · {{ account.code }} — {{ account.name }}
-            </span>
-          </label>
-          <p v-if="!ledgerAccounts.length" class="text-xs text-slate-400">
-            Er zijn geen grootboekrekeningen beschikbaar.
-          </p>
-        </div>
-      </fieldset>
-
-      <p
-        v-if="accountRoleSettingsLoadError"
-        class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48]">
-        Boekhoudinstellingen konden niet worden geladen:
-        {{ accountRoleSettingsLoadError }} Voer zo nodig migraties
-        <code>006_boekhoudinstellingen.sql</code>,
-        <code>011_bankrekening_en_extern_iban.sql</code> en daarna
-        <code>013_factuurnummer_instellingen.sql</code> en
-        <code>019_betaaltermijn.sql</code> uit.
-      </p>
-      <p
-        v-if="accountRoleSettingsError"
-        class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48]">
-        {{ accountRoleSettingsError }}
-      </p>
-
-      <div class="flex items-center justify-center gap-4">
-        <p v-if="accountRoleSettingsLoading" class="text-xs text-slate-400">
-          Boekhoud instellingen laden...
+    <header class="justify-left mb-2 flex shrink-0 flex-wrap items-end gap-4">
+      <h1 class="text-2xl font-semibold tracking-[-1.1px]">
+        Bedrijf en boekhouding
+      </h1>
+      <div class="flex items-center justify-center gap-4 xl:col-span-2">
+        <p v-if="companyDetailsLoading" class="text-xs text-slate-400">
+          Gegevens laden...
         </p>
         <span v-else></span>
-        <button
-          type="submit"
-          class="primary-button text-(--color-surface) border-(--color-border) h-10 rounded-lg border px-4 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-60"
-          :disabled="accountRoleSettingsSaving || accountRoleSettingsLoading || !ledgerAccounts.length">
-          {{
-            accountRoleSettingsSaving
-              ? "Opslaan..."
-              : "Boekhoud instellingen opslaan"
-          }}
-        </button>
       </div>
-    </form>
-  </section>
+    </header>
+
+    <div class="min-h-0 flex-1 space-y-2 overflow-y-auto">
+      <form
+        class="grid grid-cols-5 gap-3"
+        @input="dirty = true"
+        @submit.prevent="saveDetails">
+        <section
+          class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) col-span-2 rounded-xl border p-2">
+          <div class="mb-2 flex items-center gap-3">
+            <div>
+              <h2 class="text-(--color-primary) text-base font-semibold">
+                Adres
+              </h2>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="form-label form-label-inline">
+              Naam
+              <input
+                v-model.trim="form.bedrijfsnaam"
+                class="form-input"
+                maxlength="150"
+                placeholder="Bedrijfsnaam"
+                autocomplete="organization"
+                required />
+            </label>
+            <label class="form-label form-label-inline">
+              Contactpersoon
+              <input
+                v-model.trim="form.contactpersoon"
+                class="form-input"
+                maxlength="150"
+                placeholder="Contactpersoon"
+                autocomplete="name" />
+            </label>
+          </div>
+          <div
+            class="col-span-2 mt-2 grid grid-cols-[3rem_minmax(0,1fr)] items-center gap-1">
+            <span class="text-sm font-medium">Straat</span>
+            <div class="grid min-w-0 grid-cols-[minmax(0,1fr)_3.5rem]">
+              <input
+                v-model.trim="form.straat"
+                class="form-input"
+                maxlength="150"
+                placeholder="Straatnaam"
+                aria-label="Straatnaam"
+                autocomplete="address-line1" />
+              <input
+                v-model.trim="form.huisnummer"
+                class="form-input"
+                maxlength="20"
+                placeholder="Huisnummer"
+                aria-label="Huisnummer"
+                autocomplete="address-line2" />
+            </div>
+          </div>
+          <div
+            class="col-span-2 mt-2 grid grid-cols-[3rem_minmax(0,1fr)] items-center gap-1">
+            <span class="text-sm font-medium">Plaats</span>
+            <div class="grid min-w-0 grid-cols-[6rem_minmax(0,1fr)] gap-1">
+              <input
+                v-model.trim="form.postcode"
+                class="form-input"
+                maxlength="16"
+                placeholder="Postcode"
+                aria-label="Postcode"
+                autocomplete="postal-code" />
+              <input
+                v-model.trim="form.plaats"
+                class="form-input"
+                maxlength="100"
+                placeholder="Plaats"
+                aria-label="Plaats"
+                autocomplete="address-level2" />
+            </div>
+          </div>
+        </section>
+        <section
+          class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) col-span-1 rounded-xl border p-2">
+          <h2 class="text-(--color-primary) text-base font-semibold">
+            Bedrijfslogo
+          </h2>
+          <p class="text-surface mt-1 text-xs">
+            Logo voor facturen en rapportages. PNG, JPG of WebP, maximaal 1 MB.
+          </p>
+          <div class="justify-left mt-4 flex items-center gap-4">
+            <div
+              class="border-(--color-border) w-sm h-sm flex items-center justify-center overflow-hidden rounded-lg border bg-slate-300 p-2">
+              <img
+                v-if="form.bedrijfslogo"
+                :src="form.bedrijfslogo"
+                alt="Voorbeeld van het bedrijfslogo"
+                class="object-stretch max-h-full max-w-full" />
+              <span v-else class="text-primary text-sm"
+                >Geen logo ingesteld</span
+              >
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <label
+                class="hover:bg-(--color-hover) border-(--color-border) inline-flex h-9 w-32 cursor-pointer items-center rounded-lg border px-3 font-medium">
+                {{ readingLogo ? "Logo lezen..." : "Logo kiezen" }}
+                <input
+                  class="sr-only"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  :disabled="readingLogo"
+                  @change="selectLogo" />
+              </label>
+              <button
+                v-if="form.bedrijfslogo"
+                type="button"
+                class="hover:bg-(--color-hover) border-(--color-border) inline-flex h-9 w-32 cursor-pointer items-center rounded-lg border px-3 font-medium"
+                @click="
+                  form.bedrijfslogo = null;
+                  dirty = true;
+                ">
+                Wis logo
+              </button>
+            </div>
+          </div>
+        </section>
+        <section
+          class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) col-span-2 rounded-xl border p-2">
+          <h2 class="text-(--color-primary) mb-2 text-base font-semibold">
+            Contact & info
+          </h2>
+          <div class="grid grid-cols-2 gap-2">
+            <div class="col-span-2 grid min-w-0 grid-cols-2 gap-2">
+              <div
+                class="grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-center gap-2">
+                <span class="text-sm font-medium">Telefoon</span>
+                <input
+                  v-model.trim="form.telefoon"
+                  class="form-input"
+                  maxlength="100"
+                  placeholder="Telefoon"
+                  aria-label="Telefoon"
+                  autocomplete="tel" />
+              </div>
+              <div
+                class="grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-center gap-2">
+                <span class="text-sm font-medium">E-mail</span>
+                <input
+                  v-model.trim="form.emailadres"
+                  class="form-input"
+                  maxlength="100"
+                  placeholder="E-mail"
+                  aria-label="E-mail"
+                  autocomplete="email" />
+              </div>
+            </div>
+            <div class="col-span-2 grid min-w-0 grid-cols-2 gap-2">
+              <div
+                class="grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-center gap-2">
+                <span class="text-sm font-medium">Website</span>
+                <input
+                  v-model.trim="form.website"
+                  class="form-input"
+                  maxlength="100"
+                  placeholder="Website"
+                  aria-label="Website"
+                  autocomplete="url" />
+              </div>
+              <div
+                class="grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-center gap-2">
+                <span class="text-sm font-medium">IBAN</span>
+                <input
+                  v-model.trim="form.iban"
+                  class="form-input"
+                  maxlength="34"
+                  placeholder="NL00 BANK 0000 0000 00"
+                  aria-label="IBAN"
+                  autocomplete="off" />
+              </div>
+            </div>
+
+            <div class="col-span-2 grid min-w-0 grid-cols-2 gap-2">
+              <div
+                class="grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-center gap-2">
+                <span class="text-sm font-medium">KvK-nummer</span>
+                <input
+                  v-model.trim="form.kvk_nummer"
+                  class="form-input"
+                  maxlength="100"
+                  placeholder="KvK-nummer"
+                  aria-label="KvK-nummer"
+                  autocomplete="off" />
+              </div>
+              <div
+                class="grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-center gap-2">
+                <span class="text-sm font-medium">BTW-nummer</span>
+                <input
+                  v-model.trim="form.btw_nummer"
+                  class="form-input"
+                  maxlength="100"
+                  placeholder="BTW-nummer"
+                  aria-label="BTW-nummer"
+                  autocomplete="off" />
+              </div>
+            </div>
+            <div class=""></div>
+            <button
+              type="submit"
+              class="primary-button hover:bg-(--color-hover) text-(--color-surface) border-(--color-border) mt-2 h-10 w-full rounded-lg border px-4 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+              :disabled="saving || readingLogo || companyDetailsLoading">
+              {{ saving ? "Opslaan..." : "Bedrijfsgegevens Opslaan" }}
+            </button>
+          </div>
+        </section>
+
+        <p
+          v-if="companyDetailsLoadError"
+          class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48] xl:col-span-2">
+          Bedrijfsgegevens konden niet worden geladen:
+          {{ companyDetailsLoadError }} Voer zo nodig migratie
+          <code>002_bedrijfsgegevens.sql</code> uit.
+        </p>
+        <p
+          v-if="formError"
+          class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48] xl:col-span-2">
+          {{ formError }}
+        </p>
+      </form>
+
+      <div class="grid grid-cols-2 gap-3">
+        <section
+          class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) grid grid-cols-1 rounded-xl border p-2">
+          <form
+            class="space-y-2"
+            @input="accountRoleSettingsDirty = true"
+            @submit.prevent="saveAccountRoleSettings">
+            <h2 class="text-(--color-primary) text-base font-semibold">
+              Boekhoud instellingen
+            </h2>
+            <p v-if="vatSettingsMismatch" class="text-xs text-[#a46e48]">
+              Gebruik BTWX als btw-verzamelrekening voor inkoop en verkoop.
+            </p>
+            <p
+              v-if="accountRoleSettingsLoadError"
+              class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48]">
+              Boekhoudinstellingen konden niet worden geladen:
+              {{ accountRoleSettingsLoadError }} Voer zo nodig migraties
+              <code>006_boekhoudinstellingen.sql</code>,
+              <code>011_bankrekening_en_extern_iban.sql</code> en daarna
+              <code>013_factuurnummer_instellingen.sql</code> en
+              <code>019_betaaltermijn.sql</code> uit.
+            </p>
+            <p
+              v-if="accountRoleSettingsError"
+              class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs font-medium text-[#a46e48]">
+              {{ accountRoleSettingsError }}
+            </p>
+            <div class="flex items-center justify-center gap-4">
+              <p
+                v-if="accountRoleSettingsLoading"
+                class="text-xs text-slate-400">
+                Boekhoud instellingen laden...
+              </p>
+            </div>
+            <div class="grid grid-cols-5 gap-4">
+              <label class="form-label">
+                Boekjaar
+                <input
+                  v-model.number="accountRoleForm.fiscalYear"
+                  class="form-input"
+                  type="number"
+                  list="beschikbare-boekjaren"
+                  min="2000"
+                  max="9999"
+                  step="1"
+                  required />
+                <datalist id="beschikbare-boekjaren">
+                  <option
+                    v-for="year in accountRoleSettings.fiscalYears"
+                    :key="year"
+                    :value="year" />
+                </datalist>
+              </label>
+              <label class="form-label">
+                Start factuurnr
+                <input
+                  v-model.number="accountRoleForm.invoiceStartNumber"
+                  class="form-input"
+                  type="number"
+                  min="1"
+                  max="999999999"
+                  step="1"
+                  required />
+              </label>
+              <label class="form-label">
+                Betaaltermijn
+                <input
+                  v-model.number="accountRoleForm.paymentTermDays"
+                  class="form-input"
+                  type="number"
+                  min="0"
+                  max="365"
+                  step="1"
+                  required />
+              </label>
+              <label class="form-label">
+                Bankrekening
+                <select
+                  v-model="accountRoleForm.bankAccountId"
+                  class="form-input">
+                  <option value="">Niet ingesteld</option>
+                  <option
+                    v-for="account in ledgerAccounts.filter(
+                      (item) => item.category === 'BALANS',
+                    )"
+                    :key="account.id"
+                    :value="String(account.id)">
+                    {{ account.code }}
+                  </option>
+                </select>
+              </label>
+              <label class="form-label">
+                Btw rekening
+                <select
+                  v-model="accountRoleForm.vatAccountId"
+                  class="form-input">
+                  <option value="">Niet ingesteld</option>
+                  <option
+                    v-for="account in ledgerAccounts.filter(
+                      (item) =>
+                        item.code === 'BTWX' &&
+                        item.category === 'BALANS' &&
+                        !item.externalRequired,
+                    )"
+                    :key="account.id"
+                    :value="String(account.id)">
+                    {{ account.code }}
+                  </option>
+                </select>
+              </label>
+              <div class="col-span-4 mt-4"></div>
+              <div class="col-span-1">
+                <button
+                  type="submit"
+                  class="primary-button hover:bg-(--color-hover) text-(--color-surface) border-(--color-border) mt-2 h-10 rounded-lg border px-4 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                  :disabled="
+                    accountRoleSettingsSaving ||
+                    accountRoleSettingsLoading ||
+                    !ledgerAccounts.length
+                  ">
+                  {{ accountRoleSettingsSaving ? "Opslaan..." : "Opslaan" }}
+                </button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <section
+          class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) rounded-xl border p-3">
+          <h2 class="text-(--color-primary) text-base font-semibold">
+            Jaarafsluiting: proefberekening
+          </h2>
+          <p class="mt-2 text-xs">
+            Bereken een momentopname voor {{ accountRoleSettings.fiscalYear }}.
+Controleer of de gekozen balansrekening
+            daadwerkelijk de juiste vermogensrekening is.
+          </p>
+          <p class="mt-3 rounded-lg bg-[#fbf1e9] p-3 text-xs text-[#a46e48]">
+            Verreken vóór de jaarafsluiting het saldo van PRIV (privé-uitgaven
+            en stortingen) handmatig met VERM (eigen vermogen). Kies hieronder
+            de rekening voor eigen vermogen (standaard VERM) als rekening voor het resultaat.
+          </p>
+          <label class="form-label mt-3">
+            Vermogensrekening voor resultaat
+            <select v-model="closingResultAccountId" class="form-input">
+              <option value="">Selecteer een rekening</option>
+              <option
+                v-for="account in closingResultAccounts"
+                :key="account.id"
+                :value="String(account.id)">
+                {{ account.code }} — {{ account.name }}
+              </option>
+            </select>
+          </label>
+          <button
+            type="button"
+            class="primary-button hover:bg-(--color-hover) text-(--color-surface) border-(--color-border) mt-2 h-10 rounded-lg border px-4 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+            :disabled="
+              !closingResultAccountId ||
+              closingPreviewLoading ||
+              !accountRoleSettings.openingBalancesAvailable
+            "
+            @click="loadClosingPreview">
+            {{
+              closingPreviewLoading ? "Berekenen..." : "Proefbalans maken"
+            }}
+          </button>
+          <p
+            v-if="!accountRoleSettings.openingBalancesAvailable"
+            class="mt-2 text-xs">
+            De beginstanden van dit boekjaar zijn niet beschikbaar.
+          </p>
+          <p
+            v-if="closingPreviewError"
+            role="alert"
+            class="mt-3 rounded-lg bg-[#fbf1e9] p-3 text-xs text-[#a46e48]">
+            Proefbalans niet mogelijk: {{ closingPreviewError }}
+          </p>
+          <p
+            v-if="carryForwardError"
+            role="alert"
+            class="mt-3 rounded-lg bg-[#fbf1e9] p-3 text-xs text-[#a46e48]">
+            Beginstanden niet overgenomen: {{ carryForwardError }}
+          </p>
+          <button
+            v-if="closingPreview"
+            type="button"
+            class="primary-button hover:bg-(--color-hover) text-(--color-surface) border-(--color-border) mt-3 h-10 rounded-lg border px-4 text-xs font-semibold"
+            @click="showClosingPreviewModal = true">
+            Proefbalans bekijken
+          </button>
+        </section>
+        <FiscalYearClosingPreviewModal
+          v-if="showClosingPreviewModal && closingPreview"
+          :preview="closingPreview"
+          :result-account="closingResultAccount"
+          :saving-opening-balances="carryingForward"
+          :opening-balance-save-error="carryForwardError"
+          @close="showClosingPreviewModal = false"
+          @carry-forward="saveNextYearOpeningBalances" />
+      </div>
     </div>
     <FooterInfo
       footer-title="Instellingen"
@@ -497,6 +668,12 @@ async function saveAccountRoleSettings() {
   gap: 0.25rem;
   font-size: 0.875rem;
   font-weight: 500;
+}
+
+.form-label-inline {
+  grid-template-columns: minmax(3rem, auto) minmax(0, 1fr);
+  align-items: center;
+  /* column-gap: 0.75rem; */
 }
 
 .form-input {

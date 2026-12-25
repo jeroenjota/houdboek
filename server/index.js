@@ -6,6 +6,8 @@ import { pool } from "./db.js";
 import { dutchLedgerAccounts } from "./accounts.js";
 import { nextInvoiceNumber } from "../src/invoiceNumber.mjs";
 import { referenceCandidates, sameFinancialJournalLines } from "./sourceLinks.js";
+import { calculateFiscalYearClosing, FiscalYearClosingError } from "./fiscalYearClosing.js";
+import { eligibleSalesAccounts } from "../src/salesAccounts.mjs";
 
 const app = express();
 app.use(cors());
@@ -21,6 +23,46 @@ const validDate = (date) => {
   const parsed = new Date(`${date}T00:00:00Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
 };
+class FiscalYearError extends Error {}
+
+async function assertActiveFiscalYear(connection, dates, expectedYear) {
+  const [settings] = await connection.query(
+    "SELECT boekjaar FROM boekhoudinstellingen WHERE id = 1 FOR UPDATE",
+  );
+  if (settings.length !== 1) {
+    throw new FiscalYearError("Het actieve boekjaar ontbreekt in de boekhoudinstellingen.");
+  }
+  const year = Number(settings[0].boekjaar);
+  if (!Number.isInteger(year) || year < 1000 || year > 9999) {
+    throw new FiscalYearError("Het actieve boekjaar in de boekhoudinstellingen is ongeldig.");
+  }
+  if (expectedYear !== undefined && String(year) !== expectedYear) {
+    throw new FiscalYearError("Het actieve boekjaar is op een ander apparaat gewijzigd. Vernieuw de pagina.");
+  }
+  if (dates.some((date) => !validDate(date) || Number(date.slice(0, 4)) !== year)) {
+    throw new FiscalYearError(
+      `De boekdatum moet in het actieve boekjaar ${year} vallen. Kies zo nodig eerst het juiste boekjaar in Instellingen.`,
+    );
+  }
+}
+
+async function activeFiscalYearContext(connection, expectedYear) {
+  const [rows] = await connection.query(
+    `SELECT i.boekjaar, b.beginstanden_beschikbaar
+     FROM boekhoudinstellingen i JOIN boekjaren b ON b.jaar = i.boekjaar
+     WHERE i.id = 1 FOR UPDATE`,
+  );
+  if (rows.length !== 1) {
+    throw new FiscalYearError("Het actieve boekjaar ontbreekt in de boekhoudinstellingen.");
+  }
+  if (expectedYear !== undefined && String(rows[0].boekjaar) !== expectedYear) {
+    throw new FiscalYearError("Het actieve boekjaar is op een ander apparaat gewijzigd. Vernieuw de pagina.");
+  }
+  return {
+    year: Number(rows[0].boekjaar),
+    openingBalancesAvailable: Boolean(rows[0].beginstanden_beschikbaar),
+  };
+}
 const amountToCents = (value) => {
   const cents = Math.round(Number(value) * 100);
   return Number.isSafeInteger(cents) ? cents : null;
@@ -242,11 +284,9 @@ async function prepareSalesPosting(connection, invoice) {
   );
   const debtor = debtors[0];
   const [settings] = await connection.query(
-    "SELECT af_te_dragen_rekening_id, voorbelasting_rekening_id, verkooprekening_ids, geconfigureerd FROM boekhoudinstellingen WHERE id = 1",
+    "SELECT af_te_dragen_rekening_id, voorbelasting_rekening_id FROM boekhoudinstellingen WHERE id = 1",
   );
   if (!settings.length) throw new InvoicePostingError("De boekhoudinstellingen ontbreken.");
-  const configuredSalesIds = JSON.parse(settings[0].verkooprekening_ids);
-  if (!Array.isArray(configuredSalesIds)) throw new Error("De opgeslagen verkooprekeningen zijn ongeldig.");
   if (!customers.length || !debtor || debtor.categorie !== "BALANS" ||
       !debtor.externe_verplicht || externalTypeForAccount(debtor.naam, debtor.normale_zijde) !== "klant") {
     throw new InvoicePostingError("Controleer de actieve klant en debiteurenrekening.");
@@ -277,17 +317,22 @@ async function prepareSalesPosting(connection, invoice) {
       throw new InvoicePostingError("De bedragen van een factuurregel komen niet overeen.");
     }
     const [accounts] = await connection.query(
-      "SELECT id, rekeningcode, externe_verplicht FROM grootboekrekeningen WHERE rekeningcode = ? AND actief = 1",
+      `SELECT id, rekeningcode, categorie AS category,
+              normale_zijde AS normalSide,
+              externe_verplicht AS externalRequired
+       FROM grootboekrekeningen WHERE rekeningcode = ? AND actief = 1`,
       [line.rekeningcode],
     );
-    if (accounts.length !== 1 || accounts[0].externe_verplicht || Number(accounts[0].id) === debtorId ||
-        (settings[0].geconfigureerd && !configuredSalesIds.map(String).includes(String(accounts[0].id)))) {
+    if (accounts.length !== 1 ||
+        eligibleSalesAccounts(accounts).length !== 1 ||
+        Number(accounts[0].id) === debtorId) {
       throw new InvoicePostingError("Controleer de actieve verkooprekeningen.");
     }
     netCents += net;
     vatCents += vat;
     salesLines.push({
       accountId: Number(accounts[0].id),
+      externalId: accounts[0].externalRequired ? customerId : null,
       description: line.omschrijving.trim(),
       debit: Math.max(-net, 0) / 100,
       credit: Math.max(net, 0) / 100,
@@ -478,6 +523,7 @@ app.post("/api/banktransacties/:id/factuurverdeling", asyncRoute(async (req, res
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [], req.get("X-Actief-Boekjaar"));
     if (!await tableExists(connection, "bank_factuurverdelingen") ||
         !await tableExists(connection, "bank_factuurverdeling_facturen")) {
       await connection.rollback();
@@ -495,6 +541,7 @@ app.post("/api/banktransacties/:id/factuurverdeling", asyncRoute(async (req, res
       await connection.rollback();
       return res.status(404).json({ fout: "Banktransactie niet gevonden." });
     }
+    await assertActiveFiscalYear(connection, [String(bank.boekdatum).slice(0, 10)]);
     if (bank.status !== "geboekt" || !bank.journaalpost_id ||
         bank.verkoopfactuur_id || bank.inkoopfactuur_id ||
         await bankHasInvoiceAllocation(connection, bankId)) {
@@ -715,6 +762,7 @@ app.delete("/api/banktransacties/:id/factuurverdeling", asyncRoute(async (req, r
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [], req.get("X-Actief-Boekjaar"));
     if (!await tableExists(connection, "bank_factuurverdelingen") ||
         !await tableExists(connection, "bank_factuurverdeling_facturen")) {
       await connection.rollback();
@@ -736,6 +784,7 @@ app.delete("/api/banktransacties/:id/factuurverdeling", asyncRoute(async (req, r
       await connection.rollback();
       return res.status(409).json({ fout: "De bankbetaling of verdeling is gewijzigd; ontkoppelen is niet veilig." });
     }
+    await assertActiveFiscalYear(connection, [String(bank.boekdatum).slice(0, 10)]);
     const [allocations] = await connection.query(
       `SELECT v.factuur_id, v.status_vooraf, v.bedrag, f.factuurnummer,
               f.status, f.totaal, f.klant_id, f.betaaldatum
@@ -838,6 +887,7 @@ app.post("/api/banktransacties/:id/factuurbetaling", asyncRoute(async (req, res)
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [], req.get("X-Actief-Boekjaar"));
     const [bankRows] = await connection.query(
       `SELECT id, boekdatum, bedrag, omschrijving, bank_referentie,
               tegenpartij_rekeningnummer, tegenpartij_externe_id, status,
@@ -850,6 +900,7 @@ app.post("/api/banktransacties/:id/factuurbetaling", asyncRoute(async (req, res)
       return res.status(404).json({ fout: "Banktransactie niet gevonden." });
     }
     const bank = bankRows[0];
+    await assertActiveFiscalYear(connection, [String(bank.boekdatum).slice(0, 10)]);
     if (bank.status !== "geboekt" || bank.journaalpost_id == null) {
       await connection.rollback();
       return res.status(409).json({ fout: "Boek de banktransactie eerst voordat je de betaling koppelt." });
@@ -1125,9 +1176,10 @@ app.delete("/api/banktransacties/:id/factuurbetaling", asyncRoute(async (req, re
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [], req.get("X-Actief-Boekjaar"));
     const [rows] = await connection.query(
       `SELECT status, verkoopfactuur_id, inkoopfactuur_id,
-              verkoopfactuur_status_vooraf, journaalpost_id, bedrag
+              verkoopfactuur_status_vooraf, journaalpost_id, bedrag, boekdatum
        FROM banktransacties WHERE id = ? FOR UPDATE`,
       [bankId],
     );
@@ -1136,6 +1188,7 @@ app.delete("/api/banktransacties/:id/factuurbetaling", asyncRoute(async (req, re
       return res.status(404).json({ fout: "Banktransactie niet gevonden." });
     }
     const bank = rows[0];
+    await assertActiveFiscalYear(connection, [String(bank.boekdatum).slice(0, 10)]);
     if (bank.status !== "geboekt" ||
         (!bank.verkoopfactuur_id && !bank.inkoopfactuur_id)) {
       await connection.rollback();
@@ -1251,8 +1304,9 @@ app.patch("/api/banktransacties/:id/tegenrekening", asyncRoute(async (req, res) 
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [], req.get("X-Actief-Boekjaar"));
     const [bankRows] = await connection.query(
-      `SELECT tegenpartij_rekeningnummer, verkoopfactuur_id, inkoopfactuur_id
+      `SELECT boekdatum, tegenpartij_rekeningnummer, verkoopfactuur_id, inkoopfactuur_id
        FROM banktransacties WHERE id = ? FOR UPDATE`,
       [bankId],
     );
@@ -1260,6 +1314,7 @@ app.patch("/api/banktransacties/:id/tegenrekening", asyncRoute(async (req, res) 
       await connection.rollback();
       return res.status(404).json({ fout: "Banktransactie niet gevonden." });
     }
+    await assertActiveFiscalYear(connection, [String(bankRows[0].boekdatum).slice(0, 10)]);
     if (bankRows[0].verkoopfactuur_id || bankRows[0].inkoopfactuur_id ||
         await bankHasInvoiceAllocation(connection, bankId)) {
       await connection.rollback();
@@ -1358,6 +1413,7 @@ app.post("/api/banktransacties/import", asyncRoute(async (req, res) => {
   let supplemented = 0;
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, normalized.map((transaction) => transaction.date), req.get("X-Actief-Boekjaar"));
     const [externalAccounts] = await connection.query(
       `SELECT id, UPPER(REPLACE(rekeningnummer, ' ', '')) AS rekeningnummer
        FROM externen
@@ -1599,11 +1655,276 @@ app.put("/api/bedrijfsgegevens", asyncRoute(async (req, res) => {
   res.json(rows[0]);
 }));
 
+async function loadFiscalYearClosingPreview(connection, year, resultAccountId, expectedYear) {
+  await assertActiveFiscalYear(connection, [`${year}-01-01`], expectedYear);
+  const fiscalYear = await activeFiscalYearContext(connection, expectedYear);
+  if (!fiscalYear.openingBalancesAvailable) {
+    throw new FiscalYearError("De beginstanden van dit boekjaar zijn niet beschikbaar.");
+  }
+  const [accounts] = await connection.query(
+    `SELECT gr.id, gr.rekeningcode, gr.naam, gr.categorie, gr.normale_zijde,
+            gr.externe_verplicht, gr.actief, COALESCE(gb.bedrag, 0) AS beginstand
+     FROM grootboekrekeningen gr
+     LEFT JOIN grootboekrekening_beginstanden gb
+       ON gb.grootboekrekening_id = gr.id AND gb.boekjaar = ?
+     ORDER BY gr.id`,
+    [year],
+  );
+  const [externalOpenings] = await connection.query(
+    `SELECT grootboekrekening_id, externe_id, CAST(bedrag AS CHAR) AS bedrag
+     FROM externe_beginstanden WHERE boekjaar = ?
+     ORDER BY grootboekrekening_id, externe_id`,
+    [year],
+  );
+  const [postings] = await connection.query(
+    "SELECT id, boekdatum FROM journaalposten WHERE boekjaar = ? ORDER BY id",
+    [year],
+  );
+  const [lines] = await connection.query(
+    `SELECT jr.journaalpost_id, jr.grootboekrekening_id, jr.externe_id,
+            CAST(jr.debet_bedrag AS CHAR) AS debet_bedrag,
+            CAST(jr.credit_bedrag AS CHAR) AS credit_bedrag
+     FROM journaalregels jr JOIN journaalposten j ON j.id = jr.journaalpost_id
+     WHERE j.boekjaar = ? ORDER BY j.id, jr.regelnummer`,
+    [year],
+  );
+  const entries = postings.map((posting) => ({
+    id: Number(posting.id),
+    date: String(posting.boekdatum).slice(0, 10),
+    lines: [],
+  }));
+  const entriesById = new Map(entries.map((entry) => [entry.id, entry]));
+  for (const line of lines) {
+    entriesById.get(Number(line.journaalpost_id)).lines.push({
+      accountId: line.grootboekrekening_id,
+      externalId: line.externe_id,
+      debit: line.debet_bedrag,
+      credit: line.credit_bedrag,
+    });
+  }
+  const preview = calculateFiscalYearClosing({
+    year,
+    resultAccountId,
+    accounts: accounts.map((account) => ({
+      id: account.id,
+      category: account.categorie,
+      normalSide: account.normale_zijde,
+      externalRequired: Boolean(account.externe_verplicht),
+      active: Boolean(account.actief),
+      openingBalance: account.beginstand,
+    })),
+    externalOpenings: externalOpenings.map((opening) => ({
+      accountId: opening.grootboekrekening_id,
+      externalId: opening.externe_id,
+      amount: opening.bedrag,
+    })),
+    entries,
+  });
+  const accountsById = new Map(accounts.map((account) => [Number(account.id), account]));
+  preview.openingBalances = preview.openingBalances.map((opening) => ({
+    ...opening,
+    code: accountsById.get(opening.accountId).rekeningcode,
+    name: accountsById.get(opening.accountId).naam,
+    normalSide: accountsById.get(opening.accountId).normale_zijde,
+  }));
+  return preview;
+}
+
+app.get("/api/boekjaren/:year/afsluitvoorbeeld", asyncRoute(async (req, res) => {
+  const year = Number(req.params.year);
+  const resultAccountId = Number(req.query.resultaatrekening_id);
+  if (!Number.isInteger(year) || year < 1000 || year >= 9999 ||
+      !Number.isSafeInteger(resultAccountId) || resultAccountId < 1) {
+    return res.status(400).json({ fout: "Kies een geldig boekjaar en een geldige resultaatrekening." });
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const preview = await loadFiscalYearClosingPreview(
+      connection,
+      year,
+      resultAccountId,
+      req.get("X-Actief-Boekjaar"),
+    );
+    await connection.commit();
+    res.json(preview);
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+app.post("/api/boekjaren/:year/beginstanden/activeren", asyncRoute(async (req, res) => {
+  const year = Number(req.params.year);
+  if (!Number.isInteger(year) || year < 1000 || year > 9999) {
+    return res.status(400).json({ fout: "Kies een geldig boekjaar." });
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const activeYear = await activeFiscalYearContext(
+      connection,
+      req.get("X-Actief-Boekjaar"),
+    );
+    if (activeYear.year !== year) {
+      throw new FiscalYearError("Selecteer eerst het boekjaar waarvoor je beginstanden invoert.");
+    }
+    if (activeYear.openingBalancesAvailable) {
+      throw new FiscalYearError("De beginstanden van dit boekjaar zijn al beschikbaar.");
+    }
+    const [accounts] = await connection.query(
+      `SELECT gr.id, gr.naam, gr.categorie, gr.normale_zijde, gr.externe_verplicht,
+              COALESCE(gb.bedrag, 0) AS beginstand
+       FROM grootboekrekeningen gr
+       LEFT JOIN grootboekrekening_beginstanden gb
+         ON gb.grootboekrekening_id = gr.id AND gb.boekjaar = ?
+       ORDER BY gr.id`,
+      [year],
+    );
+    const [externalOpenings] = await connection.query(
+      `SELECT eb.grootboekrekening_id, eb.externe_id, eb.bedrag,
+              e.relatietype, e.actief AS externe_actief
+       FROM externe_beginstanden eb
+       JOIN externen e ON e.id = eb.externe_id
+       WHERE eb.boekjaar = ? ORDER BY eb.grootboekrekening_id, eb.externe_id`,
+      [year],
+    );
+    const externalByAccount = new Map();
+    for (const opening of externalOpenings) {
+      const entries = externalByAccount.get(Number(opening.grootboekrekening_id)) ?? [];
+      entries.push(opening);
+      externalByAccount.set(Number(opening.grootboekrekening_id), entries);
+    }
+    let signedTotal = 0;
+    for (const account of accounts) {
+      const openingCents = amountToCents(account.beginstand);
+      if (openingCents === null) {
+        throw new FiscalYearError(`Beginstand voor ${account.naam} is ongeldig.`);
+      }
+      if (account.categorie === "W&V" && openingCents !== 0) {
+        throw new FiscalYearError(`Winst-en-verliesrekening ${account.naam} moet een beginstand van nul hebben.`);
+      }
+      const signedOpeningCents = account.normale_zijde === "debit"
+        ? openingCents
+        : -openingCents;
+      signedTotal += signedOpeningCents;
+      const externalRows = externalByAccount.get(Number(account.id)) ?? [];
+      if (!account.externe_verplicht && externalRows.length) {
+        throw new FiscalYearError(`Rekening ${account.naam} heeft externe beginstanden maar vereist geen externe.`);
+      }
+      if (account.externe_verplicht) {
+        const externalCents = externalRows.map((opening) => amountToCents(opening.bedrag));
+        if (externalCents.some((amount) => amount === null)) {
+          throw new FiscalYearError(`Een externe beginstand van ${account.naam} is ongeldig.`);
+        }
+        const externalTotal = externalCents.reduce((sum, amount) => sum + amount, 0);
+        if (externalTotal !== openingCents) {
+          throw new FiscalYearError(`De externe beginstanden van ${account.naam} sluiten niet aan op de rekening.`);
+        }
+        const expectedType = externalTypeForAccount(account.naam, account.normale_zijde);
+        if (externalRows.some((opening) =>
+          !opening.externe_actief ||
+          (opening.relatietype !== expectedType && opening.relatietype !== "beide"),
+        )) {
+          throw new FiscalYearError(`Een externe beginstand van ${account.naam} heeft een onjuist relatietype.`);
+        }
+      }
+    }
+    if (!Number.isSafeInteger(signedTotal) || signedTotal !== 0) {
+      throw new FiscalYearError("De beginbalans is niet in evenwicht.");
+    }
+    await connection.execute(
+      "UPDATE boekjaren SET beginstanden_beschikbaar = 1 WHERE jaar = ?",
+      [year],
+    );
+    await connection.commit();
+    res.json({ year, openingBalancesAvailable: true });
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+app.post("/api/boekjaren/:year/beginstanden/overnemen", asyncRoute(async (req, res) => {
+  const nextYear = Number(req.params.year);
+  const sourceYear = nextYear - 1;
+  const resultAccountId = Number(req.body?.resultAccountId);
+  const replace = req.body?.replace === true;
+  if (!Number.isInteger(nextYear) || nextYear < 1001 || nextYear > 9999 ||
+      !Number.isSafeInteger(resultAccountId) || resultAccountId < 1) {
+    return res.status(400).json({ fout: "Kies een geldig volgend boekjaar en een resultaatrekening." });
+  }
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const expectedYear = req.get("X-Actief-Boekjaar");
+    const preview = await loadFiscalYearClosingPreview(
+      connection,
+      sourceYear,
+      resultAccountId,
+      expectedYear,
+    );
+    const [targetYears] = await connection.query(
+      "SELECT beginstanden_beschikbaar FROM boekjaren WHERE jaar = ? FOR UPDATE",
+      [nextYear],
+    );
+    if (targetYears[0]?.beginstanden_beschikbaar && !replace) {
+      throw new FiscalYearError(
+        `De beginstanden van ${nextYear} bestaan al. Bevestig eerst dat ze mogen worden vervangen.`,
+      );
+    }
+    if (!targetYears.length) {
+      await connection.execute("INSERT INTO boekjaren (jaar) VALUES (?)", [nextYear]);
+    }
+    await connection.execute(
+      "DELETE FROM grootboekrekening_beginstanden WHERE boekjaar = ?",
+      [nextYear],
+    );
+    await connection.execute(
+      "DELETE FROM externe_beginstanden WHERE boekjaar = ?",
+      [nextYear],
+    );
+    for (const opening of preview.openingBalances) {
+      await connection.execute(
+        `INSERT INTO grootboekrekening_beginstanden
+         (boekjaar, grootboekrekening_id, bedrag) VALUES (?, ?, ?)`,
+        [nextYear, opening.accountId, opening.amount],
+      );
+    }
+    for (const opening of preview.externalOpenings) {
+      await connection.execute(
+        `INSERT INTO externe_beginstanden
+         (boekjaar, grootboekrekening_id, externe_id, bedrag) VALUES (?, ?, ?, ?)`,
+        [nextYear, opening.accountId, opening.externalId, opening.amount],
+      );
+    }
+    await connection.execute(
+      "UPDATE boekjaren SET beginstanden_beschikbaar = 1 WHERE jaar = ?",
+      [nextYear],
+    );
+    await connection.commit();
+    res.json({
+      year: nextYear,
+      sourceYear,
+      openingBalancesAvailable: true,
+    });
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
 app.get("/api/boekhoudinstellingen", asyncRoute(async (_req, res) => {
   const [rows] = await pool.query(
     `SELECT voorbelasting_rekening_id, af_te_dragen_rekening_id,
             bankrekening_id, boekjaar, start_factuurnummer, betaaltermijn,
-            verkooprekening_ids, geconfigureerd
+            geconfigureerd
      FROM boekhoudinstellingen WHERE id = 1`,
   );
   if (!rows.length) {
@@ -1629,15 +1950,10 @@ app.get("/api/boekhoudinstellingen", asyncRoute(async (_req, res) => {
   ) {
     throw new Error("Het opgeslagen boekjaar of startfactuurnummer is ongeldig.");
   }
-  const salesAccountIds = JSON.parse(settings.verkooprekening_ids || "[]");
-  if (!Array.isArray(salesAccountIds)) {
-    throw new Error("De opgeslagen verkooprekeningen zijn ongeldig.");
-  }
   const selectedIds = [
     settings.voorbelasting_rekening_id,
     settings.af_te_dragen_rekening_id,
     settings.bankrekening_id,
-    ...salesAccountIds,
   ]
     .filter((id) => id !== null && id !== undefined)
     .map(Number)
@@ -1655,6 +1971,15 @@ app.get("/api/boekhoudinstellingen", asyncRoute(async (_req, res) => {
     id !== null && id !== undefined && activeIds.has(String(id))
       ? String(id)
       : "";
+  const [fiscalYears] = await pool.query(
+    "SELECT jaar, beginstanden_beschikbaar FROM boekjaren ORDER BY jaar",
+  );
+  const activeFiscalYear = fiscalYears.find(
+    (year) => Number(year.jaar) === Number(settings.boekjaar),
+  );
+  if (!activeFiscalYear) {
+    throw new Error("Het ingestelde boekjaar ontbreekt in de boekjaren.");
+  }
 
   res.json({
     inputVatAccountId: activeAccountId(settings.voorbelasting_rekening_id),
@@ -1662,11 +1987,10 @@ app.get("/api/boekhoudinstellingen", asyncRoute(async (_req, res) => {
     bankAccountId:
       activeAccountId(settings.bankrekening_id) || await suggestedBankAccountId(),
     fiscalYear: Number(settings.boekjaar),
+    fiscalYears: fiscalYears.map((year) => Number(year.jaar)),
+    openingBalancesAvailable: Boolean(activeFiscalYear.beginstanden_beschikbaar),
     invoiceStartNumber: Number(settings.start_factuurnummer),
     paymentTermDays: settings.betaaltermijn === null ? null : Number(settings.betaaltermijn),
-    salesAccountIds: salesAccountIds
-      .map(String)
-      .filter((id) => activeIds.has(id)),
     configured: Boolean(settings.geconfigureerd),
   });
 }));
@@ -1686,12 +2010,10 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
   const isIntegerInput = (value) =>
     typeof value === "number" ||
     (typeof value === "string" && /^\d+$/.test(value));
-  const rawSalesAccountIds = req.body?.salesAccountIds;
   if (
     Number.isNaN(inputVatAccountId) ||
     Number.isNaN(outputVatAccountId) ||
-    Number.isNaN(bankAccountId) ||
-    !Array.isArray(rawSalesAccountIds)
+    Number.isNaN(bankAccountId)
   ) {
     return res.status(400).json({ fout: "Ongeldige boekhoudinstellingen." });
   }
@@ -1713,15 +2035,6 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
       fout: "Vul een boekjaar van vier cijfers en een startfactuurnummer van 1 tot 999999999 in.",
     });
   }
-  const salesAccountIds = rawSalesAccountIds.map(Number);
-  if (
-    salesAccountIds.some(
-      (id) => !Number.isSafeInteger(id) || id < 1,
-    ) ||
-    new Set(salesAccountIds).size !== salesAccountIds.length
-  ) {
-    return res.status(400).json({ fout: "Ongeldige verkooprekeningen." });
-  }
   if (inputVatAccountId !== outputVatAccountId) {
     return res.status(400).json({
       fout: "Kies BTWX als btw-verzamelrekening voor inkoop en verkoop.",
@@ -1730,7 +2043,6 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
   const selectedIds = [
     inputVatAccountId,
     bankAccountId,
-    ...salesAccountIds,
   ].filter((id) => id !== null);
   if (new Set(selectedIds).size !== selectedIds.length) {
     return res.status(400).json({
@@ -1775,11 +2087,21 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
     }
   }
 
-  await pool.execute(
+  const connection = await pool.getConnection();
+  let fiscalYears;
+  let openingBalancesAvailable;
+  try {
+    await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [], req.get("X-Actief-Boekjaar"));
+    await connection.execute(
+      "INSERT INTO boekjaren (jaar) VALUES (?) ON DUPLICATE KEY UPDATE jaar = VALUES(jaar)",
+      [fiscalYear],
+    );
+    await connection.execute(
     `INSERT INTO boekhoudinstellingen
        (id, voorbelasting_rekening_id, af_te_dragen_rekening_id, bankrekening_id,
         boekjaar, start_factuurnummer, betaaltermijn, verkooprekening_ids, geconfigureerd)
-     VALUES (1, ?, ?, ?, ?, ?, ?, ?, 1)
+     VALUES (1, ?, ?, ?, ?, ?, ?, '[]', 1)
      ON DUPLICATE KEY UPDATE
        voorbelasting_rekening_id = VALUES(voorbelasting_rekening_id),
        af_te_dragen_rekening_id = VALUES(af_te_dragen_rekening_id),
@@ -1787,7 +2109,7 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
        boekjaar = VALUES(boekjaar),
        start_factuurnummer = VALUES(start_factuurnummer),
        betaaltermijn = VALUES(betaaltermijn),
-       verkooprekening_ids = VALUES(verkooprekening_ids),
+       verkooprekening_ids = '[]',
        geconfigureerd = 1`,
     [
       inputVatAccountId,
@@ -1796,17 +2118,31 @@ app.put("/api/boekhoudinstellingen", asyncRoute(async (req, res) => {
       fiscalYear,
       invoiceStartNumber,
       paymentTermDays,
-      JSON.stringify(salesAccountIds),
     ],
-  );
+    );
+    const [years] = await connection.query(
+      "SELECT jaar, beginstanden_beschikbaar FROM boekjaren ORDER BY jaar",
+    );
+    fiscalYears = years.map((year) => Number(year.jaar));
+    openingBalancesAvailable = Boolean(
+      years.find((year) => Number(year.jaar) === fiscalYear).beginstanden_beschikbaar,
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
   res.json({
     inputVatAccountId: inputVatAccountId === null ? "" : String(inputVatAccountId),
     outputVatAccountId: outputVatAccountId === null ? "" : String(outputVatAccountId),
     bankAccountId: bankAccountId === null ? "" : String(bankAccountId),
     fiscalYear,
+    fiscalYears,
+    openingBalancesAvailable,
     invoiceStartNumber,
     paymentTermDays,
-    salesAccountIds: salesAccountIds.map(String),
     configured: true,
   });
 }));
@@ -1815,11 +2151,26 @@ app.get("/api/startgegevens", asyncRoute(async (_req, res) => {
   const connection = await pool.getConnection();
   try {
     await seedAccounts(connection);
+    const [[settings]] = await connection.query(
+      "SELECT boekjaar FROM boekhoudinstellingen WHERE id = 1",
+    );
+    if (!settings) {
+      throw new FiscalYearError("Het actieve boekjaar ontbreekt in de boekhoudinstellingen.");
+    }
+    const fiscalYear = Number(settings.boekjaar);
     const [rubrieken] = await connection.query(
       "select * from rubrieken ORDER by nummer ASC",
     );
     const [grootboekrekeningen] = await connection.query(
-      "SELECT id, rekeningcode, naam, categorie, normale_zijde, groep, rubriek, externe_verplicht, beginstand, reknr, standaard_btw_percentage FROM grootboekrekeningen WHERE actief = 1 ORDER BY reknr",
+      `SELECT gr.id, gr.rekeningcode, gr.naam, gr.categorie, gr.normale_zijde,
+              gr.groep, gr.rubriek, gr.externe_verplicht,
+              COALESCE(gb.bedrag, 0) AS beginstand, gr.reknr,
+              gr.standaard_btw_percentage
+       FROM grootboekrekeningen gr
+       LEFT JOIN grootboekrekening_beginstanden gb
+         ON gb.grootboekrekening_id = gr.id AND gb.boekjaar = ?
+       WHERE gr.actief = 1 ORDER BY gr.reknr`,
+      [fiscalYear],
     );
     const [externen] = await connection.query(
       `SELECT id, code, naam, relatietype, contactpersoon, emailadres, telefoon,
@@ -1864,9 +2215,10 @@ app.get("/api/startgegevens", asyncRoute(async (_req, res) => {
        ORDER BY jr.journaalpost_id, jr.regelnummer`,
     );
     const [externeBeginstanden] = await connection.query(
-      "SELECT grootboekrekening_id, externe_id, bedrag FROM externe_beginstanden",
+      "SELECT grootboekrekening_id, externe_id, bedrag FROM externe_beginstanden WHERE boekjaar = ?",
+      [fiscalYear],
     );
-    res.json({ rubrieken, grootboekrekeningen, externen, facturen, factuurregels, journaalposten, journaalregels, externeBeginstanden });
+    res.json({ rubrieken, grootboekrekeningen, externen, facturen, factuurregels, journaalposten, journaalregels, externeBeginstanden, fiscalYear });
   } finally {
     connection.release();
   }
@@ -1910,6 +2262,9 @@ app.post("/api/grootboekrekeningen", asyncRoute(async (req, res) => {
   if (!requiredIsValid || !beginstandIsValid) {
     return res.status(400).json({ fout: "Ongeldige rekeninginstellingen." });
   }
+  if (categorie === "W&V" && beginstand !== 0) {
+    return res.status(400).json({ fout: "Winst-en-verliesrekeningen mogen geen beginstand hebben." });
+  }
   if (!validDefaultVatRate(standaard_btw_percentage)) {
     return res.status(400).json({ fout: "Ongeldig standaard btw-percentage." });
   }
@@ -1939,8 +2294,14 @@ app.post("/api/grootboekrekeningen", asyncRoute(async (req, res) => {
         ? "Kosten"
         : "Opbrengsten";
 
+  const connection = await pool.getConnection();
   try {
-    const [result] = await pool.execute(
+    await connection.beginTransaction();
+    const { year } = await activeFiscalYearContext(
+      connection,
+      req.get("X-Actief-Boekjaar"),
+    );
+    const [result] = await connection.execute(
       `INSERT INTO grootboekrekeningen
        (rubriek, reknr, rekeningcode, naam, categorie, normale_zijde,
         externe_verplicht, beginstand, groep, standaard_btw_percentage, actief)
@@ -1953,25 +2314,37 @@ app.post("/api/grootboekrekeningen", asyncRoute(async (req, res) => {
         categorie,
         normale_zijde,
         Number(externe_verplicht),
-        beginstand,
+        0,
         groep,
         standaard_btw_percentage ?? null,
       ],
     );
-
-    const [rows] = await pool.query(
-      `SELECT id, rekeningcode, naam, categorie, normale_zijde, groep, rubriek,
-              externe_verplicht, beginstand, reknr, standaard_btw_percentage
-       FROM grootboekrekeningen
-       WHERE id = ?`,
-      [result.insertId],
+    await connection.execute(
+      `INSERT INTO grootboekrekening_beginstanden
+       (boekjaar, grootboekrekening_id, bedrag) VALUES (?, ?, ?)`,
+      [year, result.insertId, beginstand],
     );
+
+    const [rows] = await connection.query(
+      `SELECT gr.id, gr.rekeningcode, gr.naam, gr.categorie, gr.normale_zijde,
+              gr.groep, gr.rubriek, gr.externe_verplicht, gb.bedrag AS beginstand,
+              gr.reknr, gr.standaard_btw_percentage
+       FROM grootboekrekeningen gr
+       JOIN grootboekrekening_beginstanden gb
+         ON gb.grootboekrekening_id = gr.id AND gb.boekjaar = ?
+       WHERE gr.id = ?`,
+      [year, result.insertId],
+    );
+    await connection.commit();
     res.status(201).json(rows[0]);
   } catch (error) {
+    await connection.rollback();
     if (error.code === "ER_DUP_ENTRY") {
       return res.status(409).json({ fout: "Deze rekeningcode is al in gebruik." });
     }
     throw error;
+  } finally {
+    connection.release();
   }
 }));
 
@@ -2067,40 +2440,65 @@ app.patch("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    const { year, openingBalancesAvailable } = await activeFiscalYearContext(
+      connection,
+      req.get("X-Actief-Boekjaar"),
+    );
     const [existingAccounts] = await connection.query(
-      "SELECT id, beginstand, externe_verplicht, standaard_btw_percentage FROM grootboekrekeningen WHERE id = ? FOR UPDATE",
-      [id],
+      `SELECT gr.id, gr.categorie, gr.normale_zijde,
+              gr.externe_verplicht, gr.standaard_btw_percentage,
+              COALESCE(gb.bedrag, 0) AS jaar_beginstand
+       FROM grootboekrekeningen gr
+       LEFT JOIN grootboekrekening_beginstanden gb
+         ON gb.grootboekrekening_id = gr.id AND gb.boekjaar = ?
+       WHERE gr.id = ? FOR UPDATE`,
+      [year, id],
     );
     if (!existingAccounts.length) {
       await connection.rollback();
       return res.status(404).json({ fout: "Grootboekrekening niet gevonden." });
     }
     const [existingBalances] = await connection.query(
-      "SELECT externe_id, bedrag FROM externe_beginstanden WHERE grootboekrekening_id = ?",
-      [id],
+      `SELECT externe_id, bedrag FROM externe_beginstanden
+       WHERE boekjaar = ? AND grootboekrekening_id = ?`,
+      [year, id],
     );
+    const openingBalanceExists = Math.round(Number(existingAccounts[0].jaar_beginstand) * 100) !== 0 ||
+      existingBalances.length > 0;
+    if (!openingBalancesAvailable && openingBalanceExists && (
+      categorie !== existingAccounts[0].categorie ||
+      normale_zijde !== existingAccounts[0].normale_zijde ||
+      Boolean(externe_verplicht) !== Boolean(existingAccounts[0].externe_verplicht)
+    )) {
+      throw new FiscalYearError("Wijzig eerst de beginstanden of behoud rekeningtype en normale zijde.");
+    }
     const balances = externe_beginstanden ?? existingBalances;
     if (balances.length && !externe_verplicht) {
       await connection.rollback();
       return res.status(400).json({ fout: "Verwijder eerst de externe beginstanden voordat je externe verplicht uitschakelt." });
+    }
+    if (!externe_verplicht && existingAccounts[0].externe_verplicht) {
+      const [[externalOpeningCount]] = await connection.query(
+        "SELECT COUNT(*) AS aantal FROM externe_beginstanden WHERE grootboekrekening_id = ?",
+        [id],
+      );
+      if (Number(externalOpeningCount.aantal)) {
+        await connection.rollback();
+        return res.status(400).json({ fout: "Verwijder eerst de externe beginstanden uit alle boekjaren voordat je externe verplicht uitschakelt." });
+      }
     }
     const balanceCents = balances.reduce((sum, item) => sum + Math.round(Number(item.bedrag) * 100), 0);
     if (!Number.isSafeInteger(balanceCents) || Math.abs(balanceCents) > 999999999999999) {
       await connection.rollback();
       return res.status(400).json({ fout: "De totale beginstand is te groot." });
     }
-    if (externe_beginstanden === undefined && balances.length && Math.round(beginstand * 100) !== balanceCents) {
+    if (externe_verplicht && Math.round(beginstand * 100) !== balanceCents) {
       await connection.rollback();
       return res.status(400).json({ fout: "Pas de beginstand aan via de verdeling over externen." });
     }
-    if (
-      externe_beginstanden === undefined &&
-      externe_verplicht &&
-      (Math.round(beginstand * 100) !== Math.round(Number(existingAccounts[0].beginstand) * 100) ||
-        (!existingAccounts[0].externe_verplicht && beginstand !== 0))
-    ) {
+    if (categorie === "W&V" && beginstand !== 0) {
       await connection.rollback();
-      return res.status(400).json({ fout: "Pas de beginstand aan via de verdeling over externen." });
+      return res.status(400).json({ fout: "Winst-en-verliesrekeningen mogen geen beginstand hebben." });
     }
     if (balances.length) {
       const [parties] = await connection.query(
@@ -2118,7 +2516,7 @@ app.patch("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
     const savedBalance = externe_beginstanden === undefined ? beginstand : balanceCents / 100;
     await connection.execute(
       `UPDATE grootboekrekeningen
-       SET rekeningcode = ?, naam = ?, categorie = ?, normale_zijde = ?, groep = ?, externe_verplicht = ?, beginstand = ?, reknr = ?, rubriek = ?, standaard_btw_percentage = ?
+       SET rekeningcode = ?, naam = ?, categorie = ?, normale_zijde = ?, groep = ?, externe_verplicht = ?, reknr = ?, rubriek = ?, standaard_btw_percentage = ?
        WHERE id = ?`,
       [
         code,
@@ -2127,26 +2525,39 @@ app.patch("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
         normale_zijde,
         groep,
         Number(externe_verplicht),
-        savedBalance,
         reknr,
         rubriek,
         standaard_btw_percentage === undefined ? existingAccounts[0].standaard_btw_percentage : standaard_btw_percentage,
         id,
       ],
     );
+    await connection.execute(
+      `INSERT INTO grootboekrekening_beginstanden
+       (boekjaar, grootboekrekening_id, bedrag) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE bedrag = VALUES(bedrag)`,
+      [year, id, savedBalance],
+    );
     if (externe_beginstanden !== undefined) {
-      await connection.execute("DELETE FROM externe_beginstanden WHERE grootboekrekening_id = ?", [id]);
+      await connection.execute(
+        "DELETE FROM externe_beginstanden WHERE boekjaar = ? AND grootboekrekening_id = ?",
+        [year, id],
+      );
       for (const balance of balances) {
         await connection.execute(
-          "INSERT INTO externe_beginstanden (grootboekrekening_id, externe_id, bedrag) VALUES (?, ?, ?)",
-          [id, balance.externe_id, balance.bedrag],
+          "INSERT INTO externe_beginstanden (boekjaar, grootboekrekening_id, externe_id, bedrag) VALUES (?, ?, ?, ?)",
+          [year, id, balance.externe_id, balance.bedrag],
         );
       }
     }
     const [rows] = await connection.query(
-      `SELECT id, rekeningcode, naam, categorie, normale_zijde, groep, rubriek, externe_verplicht, beginstand, reknr, standaard_btw_percentage
-       FROM grootboekrekeningen WHERE id = ?`,
-      [id],
+      `SELECT gr.id, gr.rekeningcode, gr.naam, gr.categorie, gr.normale_zijde,
+              gr.groep, gr.rubriek, gr.externe_verplicht,
+              gb.bedrag AS beginstand, gr.reknr, gr.standaard_btw_percentage
+       FROM grootboekrekeningen gr
+       JOIN grootboekrekening_beginstanden gb
+         ON gb.grootboekrekening_id = gr.id AND gb.boekjaar = ?
+       WHERE gr.id = ?`,
+      [year, id],
     );
     await connection.commit();
     res.json({ ...rows[0], externe_beginstanden: balances });
@@ -2183,14 +2594,21 @@ app.delete("/api/grootboekrekeningen/:id", asyncRoute(async (req, res) => {
       `SELECT (
          EXISTS(SELECT 1 FROM factuurregels WHERE grootboekrekening_id = ?)
          OR EXISTS(SELECT 1 FROM journaalregels WHERE grootboekrekening_id = ?)
-         OR EXISTS(SELECT 1 FROM externe_beginstanden WHERE grootboekrekening_id = ?)
+         OR EXISTS(
+           SELECT 1 FROM grootboekrekening_beginstanden
+           WHERE grootboekrekening_id = ? AND bedrag <> 0
+         )
+         OR EXISTS(
+           SELECT 1 FROM externe_beginstanden
+           WHERE grootboekrekening_id = ? AND bedrag <> 0
+         )
        ) AS gebruikt`,
-      [id, id, id],
+      [id, id, id, id],
     );
     if (gebruikt) {
       await connection.rollback();
       return res.status(409).json({
-        fout: "Deze rekening is gebruikt in factuurregels, journaalregels of externe beginstanden en kan niet worden verwijderd.",
+        fout: "Deze rekening is gebruikt in factuurregels, journaalregels of beginstanden en kan niet worden verwijderd.",
       });
     }
 
@@ -2650,6 +3068,7 @@ async function addInvoiceSettlement(req, res, type) {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [], req.get("X-Actief-Boekjaar"));
     if (!await tableExists(connection, "factuurjournaalafboekingen")) {
       await connection.rollback();
       return res.status(503).json({ fout: "Voer migratie 025_factuurjournaal_afboekingen.sql uit." });
@@ -2679,13 +3098,14 @@ async function addInvoiceSettlement(req, res, type) {
     }
 
     const [postingRows] = await connection.query(
-      "SELECT id FROM journaalposten WHERE id = ? FOR UPDATE",
+      "SELECT id, boekdatum FROM journaalposten WHERE id = ? FOR UPDATE",
       [postingId],
     );
     if (!postingRows.length || Number(invoice.journaalpost_id) === postingId) {
       await connection.rollback();
       return res.status(409).json({ fout: "Selecteer een andere bestaande journaalpost." });
     }
+    await assertActiveFiscalYear(connection, [String(postingRows[0].boekdatum).slice(0, 10)]);
     const [linkedBankRows] = await connection.query(
       `SELECT id, verkoopfactuur_id, inkoopfactuur_id
        FROM banktransacties WHERE journaalpost_id = ? FOR UPDATE`,
@@ -2823,6 +3243,7 @@ async function removeInvoiceSettlement(req, res, type) {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [], req.get("X-Actief-Boekjaar"));
     const invoice = await settlementInvoice(connection, type, id, true);
     if (!invoice) {
       await connection.rollback();
@@ -2838,10 +3259,14 @@ async function removeInvoiceSettlement(req, res, type) {
       await connection.rollback();
       return res.status(404).json({ fout: "Afboeking niet gevonden." });
     }
-    await connection.query(
-      "SELECT id FROM journaalposten WHERE id = ? FOR UPDATE",
+    const [postings] = await connection.query(
+      "SELECT id, boekdatum FROM journaalposten WHERE id = ? FOR UPDATE",
       [rows[0].journaalpost_id],
     );
+    if (!postings.length) {
+      throw new FiscalYearError("De journaalpost van de afboeking ontbreekt.");
+    }
+    await assertActiveFiscalYear(connection, [String(postings[0].boekdatum).slice(0, 10)]);
     await connection.execute(
       "DELETE FROM factuurjournaalafboekingen WHERE id = ?",
       [settlementId],
@@ -2974,6 +3399,7 @@ async function savePurchaseInvoice(req, res) {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [factuurdatum], req.get("X-Actief-Boekjaar"));
     const [suppliers] = await connection.query(
       "SELECT id, naam FROM externen WHERE id = ? AND actief = 1 AND relatietype IN ('leverancier', 'beide')",
       [supplierId],
@@ -3015,7 +3441,7 @@ async function savePurchaseInvoice(req, res) {
     let postingId;
     if (editing) {
       const [invoices] = await connection.query(
-        "SELECT factuurnummer, leverancier_id, journaalpost_id, betaaldatum FROM inkoopfacturen WHERE id = ? FOR UPDATE",
+        "SELECT factuurnummer, leverancier_id, factuurdatum, journaalpost_id, betaaldatum FROM inkoopfacturen WHERE id = ? FOR UPDATE",
         [id],
       );
       if (!invoices.length) {
@@ -3023,6 +3449,7 @@ async function savePurchaseInvoice(req, res) {
         return res.status(404).json({ fout: "Inkoopfactuur niet gevonden." });
       }
       const original = invoices[0];
+      await assertActiveFiscalYear(connection, [String(original.factuurdatum).slice(0, 10)], req.get("X-Actief-Boekjaar"));
       if (original.betaaldatum !== null) {
         await connection.rollback();
         return res.status(409).json({ fout: "Ontkoppel eerst de bevestigde betaling voordat je een betaalde inkoopfactuur wijzigt." });
@@ -3148,8 +3575,9 @@ app.delete("/api/inkoopfacturen/:id", asyncRoute(async (req, res) => {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [], req.get("X-Actief-Boekjaar"));
     const [rows] = await connection.query(
-      "SELECT factuurnummer, journaalpost_id, betaaldatum FROM inkoopfacturen WHERE id = ? FOR UPDATE",
+      "SELECT factuurnummer, factuurdatum, journaalpost_id, betaaldatum FROM inkoopfacturen WHERE id = ? FOR UPDATE",
       [id],
     );
     if (!rows.length) {
@@ -3157,6 +3585,7 @@ app.delete("/api/inkoopfacturen/:id", asyncRoute(async (req, res) => {
       return res.status(404).json({ fout: "Inkoopfactuur niet gevonden." });
     }
     const invoice = rows[0];
+    await assertActiveFiscalYear(connection, [String(invoice.factuurdatum).slice(0, 10)]);
     if (invoice.betaaldatum !== null) {
       await connection.rollback();
       return res.status(409).json({ fout: "Ontkoppel eerst de bevestigde betaling voordat je een betaalde inkoopfactuur verwijdert." });
@@ -3329,9 +3758,9 @@ app.post("/api/platformtourboekingen", asyncRoute(async (req, res) => {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [factuurdatum], req.get("X-Actief-Boekjaar"));
     const [settingsRows] = await connection.query(
-      `SELECT start_factuurnummer, bankrekening_id,
-              verkooprekening_ids, geconfigureerd
+      `SELECT start_factuurnummer, bankrekening_id
        FROM boekhoudinstellingen WHERE id = 1 FOR UPDATE`,
     );
     if (settingsRows.length !== 1) {
@@ -3396,13 +3825,13 @@ app.post("/api/platformtourboekingen", asyncRoute(async (req, res) => {
        FROM grootboekrekeningen WHERE id = ? AND actief = 1`,
       [revenueAccountId],
     );
-    const configuredSalesIds = JSON.parse(settings.verkooprekening_ids);
-    if (!Array.isArray(configuredSalesIds)) throw new Error("De opgeslagen verkooprekeningen zijn ongeldig.");
-    if (!revenueAccount || revenueAccount.categorie !== "W&V" ||
-        revenueAccount.normale_zijde !== "credit" || revenueAccount.externe_verplicht ||
-        (settings.geconfigureerd &&
-          !configuredSalesIds.map(String).includes(String(revenueAccount.id)))) {
-      throw new InvoicePostingError("Selecteer een actieve opbrengstenrekening die bij de instellingen hoort.");
+    if (!revenueAccount ||
+        eligibleSalesAccounts([{
+          category: revenueAccount.categorie,
+          normalSide: revenueAccount.normale_zijde,
+          externalRequired: Boolean(revenueAccount.externe_verplicht),
+        }]).length !== 1) {
+      throw new InvoicePostingError("Selecteer een actieve opbrengstenrekening met categorie W&V en normale zijde credit.");
     }
 
     const [[vatAccount]] = await connection.query(
@@ -3523,6 +3952,9 @@ app.post("/api/platformtourboekingen", asyncRoute(async (req, res) => {
       const costDate = line.betaalwijze === "bank"
         ? String(bankTransaction.boekdatum).slice(0, 10)
         : factuurdatum;
+      if (costDate !== factuurdatum) {
+        await assertActiveFiscalYear(connection, [costDate], req.get("X-Actief-Boekjaar"));
+      }
       const posting = {
         number: costNumber,
         date: costDate,
@@ -3694,6 +4126,7 @@ app.post("/api/platformtourboekingen", asyncRoute(async (req, res) => {
         {
           accountId: Number(revenueAccount.id),
           accountCode: revenueAccount.rekeningcode,
+          externalId: revenueAccount.externe_verplicht ? Number(customer.id) : null,
           description: `Omzet reisbureauregeling ${factuurnummer}`,
           debit: 0,
           credit: revenueCents / 100,
@@ -3851,6 +4284,7 @@ app.post("/api/facturen", asyncRoute(async (req, res) => {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [factuurdatum], req.get("X-Actief-Boekjaar"));
     const [settings] = await connection.query(
       "SELECT start_factuurnummer FROM boekhoudinstellingen WHERE id = 1 FOR UPDATE",
     );
@@ -3942,8 +4376,9 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [factuurdatum], req.get("X-Actief-Boekjaar"));
     const [existingInvoices] = await connection.query(
-      "SELECT id, factuurnummer, klant_id, totaal, status, gereconstrueerd, journaalpost_id FROM facturen WHERE id = ? FOR UPDATE",
+      "SELECT id, factuurnummer, klant_id, factuurdatum, totaal, status, gereconstrueerd, journaalpost_id FROM facturen WHERE id = ? FOR UPDATE",
       [id],
     );
     if (!existingInvoices.length) {
@@ -3955,6 +4390,7 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
       return res.status(409).json({ fout: "Een interne platformboeking kan alleen via de platformtourboeking worden aangepast." });
     }
     const existingInvoice = existingInvoices[0];
+    await assertActiveFiscalYear(connection, [String(existingInvoice.factuurdatum).slice(0, 10)], req.get("X-Actief-Boekjaar"));
     const numberChanged = existingInvoice.factuurnummer !== factuurnummer;
     if (status !== undefined && status !== existingInvoice.status) {
       await connection.rollback();
@@ -4166,8 +4602,9 @@ app.delete("/api/facturen/:id", asyncRoute(async (req, res) => {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [], req.get("X-Actief-Boekjaar"));
     const [rows] = await connection.query(
-      "SELECT factuurnummer, status, gereconstrueerd, journaalpost_id FROM facturen WHERE id = ? FOR UPDATE",
+      "SELECT factuurnummer, factuurdatum, status, gereconstrueerd, journaalpost_id FROM facturen WHERE id = ? FOR UPDATE",
       [id],
     );
     if (!rows.length) {
@@ -4175,6 +4612,7 @@ app.delete("/api/facturen/:id", asyncRoute(async (req, res) => {
       return res.status(404).json({ fout: "Factuur niet gevonden." });
     }
     const invoice = rows[0];
+    await assertActiveFiscalYear(connection, [String(invoice.factuurdatum).slice(0, 10)]);
     const isPlatformBooking = await isPlatformTourBookingInvoice(connection, id);
     if (invoice.gereconstrueerd || invoice.status === "paid") {
       await connection.rollback();
@@ -4213,6 +4651,13 @@ app.delete("/api/facturen/:id", asyncRoute(async (req, res) => {
         booking.marge_journaalpost_id,
         ...costRows.map((cost) => cost.journaalpost_id),
       ].filter((postingId) => postingId !== null).map(Number))];
+      if (postingIds.length) {
+        const [postings] = await connection.query(
+          "SELECT boekdatum FROM journaalposten WHERE id IN (?) FOR UPDATE",
+          [postingIds],
+        );
+        await assertActiveFiscalYear(connection, postings.map((posting) => String(posting.boekdatum).slice(0, 10)));
+      }
       if (await otherPostingReferencesInvoice(connection, invoice.factuurnummer, postingIds)) {
         await connection.rollback();
         return res.status(409).json({ fout: "Aan deze platformboeking is een andere journaalpost gekoppeld; verwijder eerst die koppeling." });
@@ -4403,8 +4848,8 @@ async function saveJournalEntry(req, res) {
   ) {
     return res.status(400).json({ fout: "Ongeldige banktransactie-koppeling." });
   }
-  if (!boekdatum || !boeknummer || !omschrijving) {
-    return res.status(400).json({ fout: "Datum, boeknummer en omschrijving zijn verplicht." });
+  if (!validDate(boekdatum) || !boeknummer || !omschrijving) {
+    return res.status(400).json({ fout: "Een geldige datum, boeknummer en omschrijving zijn verplicht." });
   }
   if (referentie != null && (typeof referentie !== "string" || referentie.length > 255)) {
     return res.status(400).json({ fout: "De referentie mag maximaal 255 tekens bevatten." });
@@ -4447,11 +4892,12 @@ async function saveJournalEntry(req, res) {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [boekdatum], req.get("X-Actief-Boekjaar"));
     let linkedBankTransaction = null;
     let existingEntry = null;
     if (editing) {
       const [entries] = await connection.query(
-        "SELECT id, referentie, boekcode, regelnummer FROM journaalposten WHERE id = ? FOR UPDATE",
+        "SELECT id, boekdatum, referentie, boekcode, regelnummer FROM journaalposten WHERE id = ? FOR UPDATE",
         [id],
       );
       if (!entries.length) {
@@ -4459,6 +4905,7 @@ async function saveJournalEntry(req, res) {
         return res.status(404).json({ fout: "Transactie niet gevonden." });
       }
       existingEntry = entries[0];
+      await assertActiveFiscalYear(connection, [String(existingEntry.boekdatum).slice(0, 10)], req.get("X-Actief-Boekjaar"));
       if (await postingHasInvoiceSettlements(connection, id)) {
         await connection.rollback();
         return res.status(409).json({ fout: "Ontkoppel eerst de journaalpostafboekingen voordat je deze journaalpost wijzigt." });
@@ -4766,14 +5213,16 @@ async function deleteJournalEntry(req, res) {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [], req.get("X-Actief-Boekjaar"));
     const [entries] = await connection.query(
-      "SELECT id, referentie FROM journaalposten WHERE id = ? FOR UPDATE",
+      "SELECT id, boekdatum, referentie FROM journaalposten WHERE id = ? FOR UPDATE",
       [id],
     );
     if (!entries.length) {
       await connection.rollback();
       return res.status(404).json({ fout: "Transactie niet gevonden." });
     }
+    await assertActiveFiscalYear(connection, [String(entries[0].boekdatum).slice(0, 10)]);
     if (await postingHasInvoiceSettlements(connection, id)) {
       await connection.rollback();
       return res.status(409).json({ fout: "Ontkoppel eerst de journaalpostafboekingen voordat je deze journaalpost verwijdert." });
@@ -4845,6 +5294,9 @@ app.delete("/api/journaalposten/:id", asyncRoute(deleteJournalEntry));
 app.delete("/api/banktransacties/:bankId/journaalpost/:id", asyncRoute(deleteJournalEntry));
 
 app.use((error, _req, res, _next) => {
+  if (error instanceof FiscalYearError || error instanceof FiscalYearClosingError) {
+    return res.status(409).json({ fout: error.message });
+  }
   console.error(error);
   res.status(500).json({ fout: "De API kon de databasebewerking niet uitvoeren." });
 });

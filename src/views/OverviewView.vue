@@ -18,6 +18,9 @@ const {
   ledgerEntries,
   ledgerAccounts,
   bankImportEntries,
+  yearBankEntries,
+  accountRoleSettings,
+  openingBalancesAvailable,
   bankImportLoadError,
   bankImportLoading,
   creditorOpenTotal,
@@ -35,7 +38,9 @@ const overview = computed(() =>
     invoices: invoices.value,
     ledgerEntries: ledgerEntries.value,
     ledgerAccounts,
-    bankTransactions: bankImportEntries.value,
+    bankTransactions: yearBankEntries.value,
+    fiscalYear: accountRoleSettings.value.fiscalYear,
+    openingBalancesAvailable: openingBalancesAvailable.value,
   }),
 );
 const dashboardUnavailable = computed(
@@ -47,6 +52,11 @@ const displayAmount = (value) =>
     : startDataLoadError.value
       ? "—"
       : money(value);
+const overviewMonth = computed(() => {
+  const now = new Date();
+  const year = accountRoleSettings.value.fiscalYear;
+  return new Date(year, year < now.getFullYear() ? 11 : year > now.getFullYear() ? 0 : now.getMonth(), 1);
+});
 const cashflowMax = computed(() => {
   const highest = Math.max(
     0,
@@ -108,7 +118,7 @@ const displayVatAmount = computed(() => {
 <template>
   <div class="mb-4 flex flex-wrap items-end justify-between gap-4">
     <h1 class="text-[27px] font-semibold tracking-[-1.1px]">
-      Financieel overzicht {{ new Date().getFullYear() }}
+      Financieel overzicht {{ accountRoleSettings.fiscalYear }}
     </h1>
     <p class="text-(--color-surface) mb-1.5 font-medium">
       {{ todayLabel }}
@@ -129,6 +139,11 @@ const displayVatAmount = computed(() => {
     role="alert">
     De administratiegegevens konden niet worden geladen. Controleer de
     API-verbinding.
+  </p>
+
+  <p v-if="!startDataLoading && !startDataLoadError && !openingBalancesAvailable"
+    class="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+    De beginstanden voor dit boekjaar zijn nog niet geïnitialiseerd. Saldi zijn niet beschikbaar.
   </p>
 
   <div class="mb-5 grid grid-cols-12 gap-4">
@@ -224,6 +239,7 @@ const displayVatAmount = computed(() => {
                 ? "Openstaande verkoopfacturen"
                 : `${overview.overdueInvoiceCount} te laat`
             }}
+            <br />Actuele status, alle boekjaren
           </p>
         </div>
         <div>
@@ -240,7 +256,7 @@ const displayVatAmount = computed(() => {
         <span class="text-(--color-primary) font-medium">
           {{
             new Intl.DateTimeFormat("nl-NL", { month: "long" })
-              .format(new Date())
+              .format(overviewMonth)
               .toLocaleUpperCase()
           }}
         </span>
@@ -293,7 +309,7 @@ const displayVatAmount = computed(() => {
         </div>
         <span
           class="rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium">
-          Afgelopen 6 maanden
+          Zes maanden in dit boekjaar
         </span>
       </div>
       <div class="text-(--color-primary) mb-4 flex items-center gap-4 text-xs">
@@ -365,7 +381,7 @@ const displayVatAmount = computed(() => {
         Bankmutaties konden niet worden geladen.
       </p>
       <p
-        v-else-if="!bankImportEntries.length"
+        v-else-if="!yearBankEntries.length"
         class="text-(--color-primary) mt-2 text-xs">
         Nog geen bankmutaties beschikbaar.
       </p>

@@ -1,3 +1,5 @@
+import { isInFiscalYear } from "./fiscalYear.mjs";
+
 const toCents = (value) => {
   const amount = Number(value);
   return Number.isFinite(amount) ? Math.round(amount * 100) : 0;
@@ -16,9 +18,15 @@ export function calculateOverviewData({
   bankTransactions = [],
   now = new Date(),
   vatPeriod = null,
+  fiscalYear = now.getFullYear(),
+  openingBalancesAvailable = true,
 }) {
-  const year = now.getFullYear();
-  const month = now.getMonth();
+  if (!Number.isInteger(fiscalYear) || fiscalYear < 1000 || fiscalYear > 9999) {
+    throw new Error("Ongeldig boekjaar voor het financieel overzicht.");
+  }
+  const year = fiscalYear;
+  const month = year < now.getFullYear() ? 11
+    : year > now.getFullYear() ? 0 : now.getMonth();
   const currentQuarter = Math.floor(month / 3) + 1;
   const requestedYear = Number(vatPeriod?.year);
   const requestedQuarter = Number(vatPeriod?.quarter);
@@ -46,6 +54,7 @@ export function calculateOverviewData({
   );
   const balanceMovements = new Map();
   for (const entry of ledgerEntries) {
+    if (!isInFiscalYear(entry.date, year)) continue;
     for (const line of entry.lines ?? []) {
       if (!balanceAccountCodes.has(line.account)) continue;
       balanceMovements.set(
@@ -73,7 +82,7 @@ export function calculateOverviewData({
     balanceTotalsCents.currentDebit += Math.max(currentBalanceCents, 0);
     balanceTotalsCents.currentCredit += Math.max(-currentBalanceCents, 0);
   }
-  const balanceTotals = {
+  const balanceTotals = openingBalancesAvailable ? {
     beginningDebit: balanceTotalsCents.beginningDebit / 100,
     beginningCredit: balanceTotalsCents.beginningCredit / 100,
     beginningBalance:
@@ -85,6 +94,13 @@ export function calculateOverviewData({
     currentBalance:
       (balanceTotalsCents.currentDebit - balanceTotalsCents.currentCredit) /
       100,
+  } : {
+    beginningDebit: undefined,
+    beginningCredit: undefined,
+    beginningBalance: undefined,
+    currentDebit: undefined,
+    currentCredit: undefined,
+    currentBalance: undefined,
   };
   let yearRevenueCents = 0;
   let yearExpenseCents = 0;
@@ -236,8 +252,9 @@ export function calculateOverviewData({
   ).length;
   
 
+  const startMonth = Math.max(0, month - 5);
   const months = Array.from({ length: 6 }, (_, index) => {
-    const date = new Date(year, month - 5 + index, 1);
+    const date = new Date(year, startMonth + index, 1);
     const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
     return {
       key,
@@ -256,7 +273,7 @@ export function calculateOverviewData({
     else months[index].expenseCents -= amountCents;
   }
   const recentTransactions = bankTransactions
-    .filter((transaction) => /^\d{4}-\d{2}-\d{2}$/.test(dateKey(transaction.boekdatum)))
+    .filter((transaction) => isInFiscalYear(transaction.boekdatum, year))
     .slice()
     .sort(
       (left, right) =>
@@ -286,6 +303,7 @@ export function calculateOverviewData({
     })),
     recentTransactions,
     recentInvoices: invoices
+      .filter((invoice) => isInFiscalYear(invoice.dateIso, year))
       .slice()
       .sort((left, right) => dateKey(right.dateIso).localeCompare(dateKey(left.dateIso)))
       .slice(0, 6),

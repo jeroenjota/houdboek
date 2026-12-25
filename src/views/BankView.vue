@@ -22,6 +22,8 @@ import {
 
 const {
   bankImportEntries,
+  yearBankEntries,
+  openingBalancesAvailable,
   bankImportLoadError,
   bankImportLoading,
   invoices,
@@ -78,11 +80,20 @@ const bankTotals = computed(() => {
         "Het openingsaldo is niet beschikbaar: de boekhoudinstellingen konden niet worden geladen.",
     };
   }
-  return calculateBankTotals(
-    bankImportEntries.value,
+  const totals = calculateBankTotals(
+    yearBankEntries.value,
     ledgerAccounts,
     accountRoleSettings.value.bankAccountId,
   );
+  if (!openingBalancesAvailable.value) {
+    return {
+      ...totals,
+      opening: undefined,
+      balance: undefined,
+      error: totals.error || "De beginstanden van dit boekjaar zijn nog niet geïnitialiseerd.",
+    };
+  }
+  return totals;
 });
 const displayTotal = (value) =>
   typeof value === "number" ? money(value) : "—";
@@ -99,7 +110,7 @@ const bankEntriesWithRunningBalance = computed(() => {
   const hasOpeningBalance = typeof opening === "number";
   let runningCents = hasOpeningBalance ? Math.round(opening * 100) : 0;
   const balances = new Map();
-  const chronologicalEntries = bankImportEntries.value
+  const chronologicalEntries = yearBankEntries.value
     .slice()
     .sort(
       (left, right) =>
@@ -115,7 +126,7 @@ const bankEntriesWithRunningBalance = computed(() => {
       hasOpeningBalance ? runningCents / 100 : undefined,
     );
   }
-  return bankImportEntries.value.map((transaction) => ({
+  return yearBankEntries.value.map((transaction) => ({
     ...transaction,
     runningBalance: balances.get(Number(transaction.id)),
   }));
@@ -470,7 +481,7 @@ async function handleBankXmlFile(event) {
           </h2>
           <span
             class="bg-(--color-input-bg) rounded-full px-2 py-0.5 text-xs text-slate-600">
-            {{ bankImportEntries.length }}
+            {{ yearBankEntries.length }}
           </span>
         </div>
         <label
@@ -786,7 +797,7 @@ async function handleBankXmlFile(event) {
         </tbody>
       </DataTable>
       <div
-        v-else-if="bankImportEntries.length"
+        v-else-if="yearBankEntries.length"
         class="flex min-h-0 flex-1 flex-col items-center justify-center px-5 py-12 text-center">
         <p class="text-sm font-medium">Geen bankregels gevonden</p>
         <button
@@ -971,7 +982,7 @@ async function handleBankXmlFile(event) {
         `Credit ${displayTotal(bankTotals?.credit)}`,
         `Huidig saldo ${displayTotal(bankTotals?.balance)}`,
       ]"
-      :footer-right-text="`${filteredBankImportEntries.length} van ${bankImportEntries.length} bankregels`" />
+      :footer-right-text="`${filteredBankImportEntries.length} van ${yearBankEntries.length} bankregels`" />
   </div>
 </template>
 

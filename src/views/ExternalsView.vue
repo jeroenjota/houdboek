@@ -10,7 +10,8 @@ const {
   externen,
   externeBeginstanden,
   ledgerAccounts,
-  ledgerEntries,
+  yearLedgerEntries,
+  openingBalancesAvailable,
   openCreateExternalModal,
   customerCount,
   supplierCount,
@@ -41,11 +42,11 @@ const externalTotalsById = computed(() => {
       creditCents: 0,
       openingCents: 0,
       amountsAvailable: true,
-      balanceAvailable: true,
+      balanceAvailable: openingBalancesAvailable.value,
     },
   ]));
 
-  for (const entry of ledgerEntries.value) {
+  for (const entry of yearLedgerEntries.value) {
     for (const line of entry.lines) {
       if (line.externalId == null || line.externalId === "") continue;
       const summary = totals.get(String(line.externalId));

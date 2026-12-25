@@ -31,13 +31,26 @@ test("standaard btw op grootboekrekeningen wordt gevalideerd en opgeslagen", {
     await connection.query(`USE \`${database}\``);
     await connection.query("SET FOREIGN_KEY_CHECKS = 0");
     for (const table of [
-      "rubrieken", "grootboekrekeningen", "externen", "externe_beginstanden",
+      "rubrieken", "grootboekrekeningen", "externen",
       "facturen", "factuurregels", "journaalposten", "journaalregels",
     ]) {
       const [[schema]] = await connection.query(`SHOW CREATE TABLE \`${source}\`.\`${table}\``);
       await connection.query(schema["Create Table"]);
     }
     await connection.query("SET FOREIGN_KEY_CHECKS = 1");
+    await connection.query(fs.readFileSync(
+      path.join(root, "server/migrations/016_externe_beginstanden.sql"), "utf8",
+    ));
+    await connection.query("CREATE TABLE boekjaren (jaar SMALLINT UNSIGNED PRIMARY KEY, beginstanden_beschikbaar BOOLEAN NOT NULL)");
+    await connection.query("CREATE TABLE boekhoudinstellingen (id INT PRIMARY KEY, boekjaar INT NOT NULL)");
+    await connection.query("INSERT INTO boekjaren VALUES (2026, 1)");
+    await connection.query("INSERT INTO boekhoudinstellingen VALUES (1, 2026)");
+    const openingMigration = fs.readFileSync(
+      path.join(root, "server/migrations/029_boekjaar_beginstanden.sql"), "utf8",
+    );
+    for (const statement of openingMigration.split(/;\s*(?:\r?\n|$)/).map((part) => part.trim()).filter(Boolean)) {
+      await connection.query(statement);
+    }
     await connection.query(fs.readFileSync(path.join(root, "server/migrations/020_grootboek_standaard_btw.sql"), "utf8"));
     await connection.query("INSERT INTO rubrieken (id, nummer, Omschrijving) VALUES (4, 4, 'Kosten')");
 

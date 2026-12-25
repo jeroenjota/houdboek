@@ -2,6 +2,7 @@
 import { computed, inject, ref, watch } from "vue";
 import { Plus, Trash2, X } from "@lucide/vue";
 import { invoiceDueDate } from "../invoiceDueDate.mjs";
+import { isInFiscalYear } from "../fiscalYear.mjs";
 
 const props = defineProps({ open: Boolean });
 const emit = defineEmits(["close"]);
@@ -13,7 +14,7 @@ const {
   accountRoleSettings,
   accountRoleSettingsLoading,
   accountRoleSettingsLoadError,
-  bankImportEntries,
+  yearBankEntries,
   bankImportLoading,
   bankImportLoadError,
   platformCommissionRates,
@@ -57,12 +58,8 @@ const cashAccounts = computed(() => ledgerAccounts.filter((account) =>
   !account.externalRequired &&
   /(KAS|KASSA|CASH|CONTANT)/i.test(`${account.code} ${account.name}`),
 ));
-const revenueAccounts = computed(() => salesAccounts.value.filter((account) =>
-  account.category === "W&V" &&
-  account.normalSide === "credit" &&
-  !account.externalRequired,
-));
-const bankTransactions = computed(() => bankImportEntries.value.filter((transaction) =>
+const revenueAccounts = computed(() => salesAccounts.value);
+const bankTransactions = computed(() => yearBankEntries.value.filter((transaction) =>
   transaction.status === "nieuw" && Number(transaction.bedrag) < 0,
 ));
 const selectedPlatform = computed(() =>
@@ -107,7 +104,7 @@ function resetForm() {
     revenueAccounts.value[0];
   form.value = {
     platformId: preferredPlatform ? String(preferredPlatform.id) : "",
-    date: localDate(),
+    date: isInFiscalYear(localDate(), accountRoleSettings.value.fiscalYear) ? localDate() : "",
     description: "",
     tourPrice: "",
     commissionRate: "",
@@ -134,7 +131,7 @@ function addCostLine() {
 }
 
 function selectBankTransaction(line) {
-  const transaction = bankImportEntries.value.find(
+  const transaction = yearBankEntries.value.find(
     (item) => String(item.id) === String(line.bankTransactionId),
   );
   if (!transaction) return;

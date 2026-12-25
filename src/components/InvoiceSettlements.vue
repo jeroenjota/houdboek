@@ -1,6 +1,7 @@
 <script setup>
 import { computed, inject, ref, watch } from "vue";
 import { Link2, Unlink2 } from "@lucide/vue";
+import { isInFiscalYear } from "../fiscalYear.mjs";
 
 const props = defineProps({
   type: { type: String, required: true },
@@ -11,6 +12,7 @@ const {
   getInvoiceSettlements,
   addInvoiceSettlement,
   removeInvoiceSettlement,
+  accountRoleSettings,
   money,
 } = inject("bookkeeping");
 const data = ref(null);
@@ -22,8 +24,13 @@ const saving = ref(false);
 let loadVersion = 0;
 
 const selectedPosting = computed(() =>
-  data.value?.journaalregels.find(
+  availablePostings.value.find(
     (line) => `${line.journaalpost_id}:${line.regelnummer}` === selectedKey.value,
+  ),
+);
+const availablePostings = computed(() =>
+  (data.value?.journaalregels ?? []).filter((line) =>
+    isInFiscalYear(line.boekdatum, accountRoleSettings.value.fiscalYear),
   ),
 );
 const amountLimit = computed(() =>
@@ -122,13 +129,13 @@ async function removeSettlement(settlement) {
       <p v-else-if="loading" class="mt-1 text-xs text-slate-100">Afboekingen laden…</p>
     </div>
 
-    <div v-if="data?.journaalregels.length" class="grid grid-cols-1 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_9rem_auto]">
+    <div v-if="availablePostings.length" class="grid grid-cols-1 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_9rem_auto]">
       <label class="form-label">
         Journaalpost / regel
         <select v-model="selectedKey" class="form-input" :disabled="saving || !data.openstaand">
           <option value="">Selecteer journaalpost</option>
           <option
-            v-for="line in data.journaalregels"
+            v-for="line in availablePostings"
             :key="`${line.journaalpost_id}:${line.regelnummer}`"
             :value="`${line.journaalpost_id}:${line.regelnummer}`">
             {{ line.boekdatum }} · {{ line.boeknummer }} · regel {{ line.regelnummer }} ·
@@ -149,7 +156,7 @@ async function removeSettlement(settlement) {
       </button>
     </div>
     <p v-else-if="data?.openstaand > 0" class="text-xs text-slate-100">
-      Geen passende journaalregels beschikbaar. De regel moet op dezelfde debiteuren- of crediteurenrekening en tegenpartij zijn geboekt.
+      Geen passende journaalregels beschikbaar in dit boekjaar. De regel moet op dezelfde debiteuren- of crediteurenrekening en tegenpartij zijn geboekt.
     </p>
     <p v-else-if="data" class="text-xs text-slate-100">Deze factuur is volledig afgeboekt.</p>
 
@@ -159,7 +166,7 @@ async function removeSettlement(settlement) {
         <button
           type="button"
           class="table-action"
-          :disabled="saving"
+          :disabled="saving || !isInFiscalYear(settlement.boekdatum, accountRoleSettings.fiscalYear)"
           :aria-label="`Afboeking tegen ${settlement.boeknummer} ontkoppelen`"
           title="Afboeking ontkoppelen"
           @click="removeSettlement(settlement)">

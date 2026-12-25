@@ -4,6 +4,7 @@ const {
   buildBankImportPlan,
   buildImportPlan,
   parseSemicolonCsv,
+  parseTransactionFile,
 } = require("./importJotaTransactions.cjs");
 
 const columns = [
@@ -65,6 +66,7 @@ function context(rows) {
       { id: 10, code: "TBL", naam: "ToursByLocals", relatietype: "klant" },
       { id: 11, code: "WESTR_ROND", naam: "Westeinder Rondvaart", relatietype: "leverancier" },
       { id: 13, code: "SIMO", naam: "Simone Hoeve", relatietype: "klant" },
+      { id: 14, code: "GYG", naam: "GetYourGuide", relatietype: "klant" },
     ],
   };
 }
@@ -80,6 +82,32 @@ test("parses quoted semicolon data and doubled quotes", () => {
   );
   assert.equal(parsed[0].Description, 'Kosten; "extra" regel');
   assert.equal(parsed[0].Amount, "24,00");
+});
+
+test("parses the 2025 semicolon export without Cc1 columns and uses J25 book numbers", () => {
+  const parsed = parseTransactionFile(
+    "Date;Nr;Doc;DocInvoice;Description;AccountDebit;AccountCredit;Amount;VatCode;Cc3;Cc3Des;VatRate;VatTaxable;VatPosted\n" +
+    "2025-01-01;D01;1;;TC 37683; Hotelbeds Anne Frank;TOUR;KOTO;19.95;;;;;;\n",
+  );
+  assert.equal(parsed[0].Date, "2025-01-01");
+  assert.equal(parsed[0].Description, "TC 37683; Hotelbeds Anne Frank");
+  assert.equal(parsed[0].Cc1, "");
+  assert.equal(parsed[0].Cc1Des, "");
+
+  const plan = buildImportPlan({
+    ...context([row({
+      Date: "01-01-2025",
+      Nr: "D01",
+      Doc: "1",
+      DocInvoice: "25-999",
+    })]),
+    invoices: [],
+    invoiceLines: [],
+    year: 2025,
+  });
+  assert.equal(plan.groups[0].bookNumber, "J25-D01-20250101-1");
+  assert.equal(plan.importReference, "Jota2025 import");
+  assert.deepEqual(plan.missingInvoices, ["25-999"]);
 });
 
 test("excludes invoice source lines and bank groups, imports supplementary D lines and maps counterparties", () => {
@@ -183,6 +211,30 @@ test("excludes invoice source lines and bank groups, imports supplementary D lin
   assert.equal(inputVatPosting.lines.find((line) => line.accountCode === "TOUR").vatAmount, -21);
 });
 
+test("includes bank groups as ordinary journal postings when requested", () => {
+  const plan = buildImportPlan({
+    ...context([row({
+      Nr: "B01",
+      Doc: "12",
+      Description: "Bankregel",
+      AccountDebit: "KOTO",
+      AccountCredit: "BANK",
+      Amount: "10,00",
+    })]),
+    includeBankPostings: true,
+    existingBookNumbers: ["J26-B01-20260403-12"],
+  });
+
+  assert.equal(plan.bankGroupsIncluded, 1);
+  assert.equal(plan.bankRowsIncluded, 1);
+  assert.equal(plan.bankGroupsExcluded, 0);
+  assert.equal(plan.groups.length, 1);
+  assert.equal(plan.existingImportBookNumbers, 1);
+  assert.equal(plan.unusedImportBookNumbers, 0);
+  assert.equal(plan.groups[0].bookNumber, "J26-B01-20260403-12");
+  assert.equal(plan.groups[0].lines.find((line) => line.accountCode === "BANK").creditCents, 1000);
+});
+
 test("rejects VAT data that does not balance to the source amount", () => {
   const rows = [
     row({
@@ -202,6 +254,25 @@ test("rejects VAT data that does not balance to the source amount", () => {
   ];
 
   assert.throws(() => buildImportPlan(context(rows)), /btw-gegevens komen niet overeen/);
+});
+
+test("maps 2025 customer control accounts to DEBI and their external", () => {
+  const plan = buildImportPlan({
+    ...context([row({
+      Date: "10-04-2025",
+      Nr: "D04",
+      Doc: "1",
+      DocInvoice: "25-060",
+      AccountDebit: "GYG",
+    })]),
+    invoiceLines: [],
+    invoices: [],
+    year: 2025,
+  });
+  const debtorLine = plan.groups[0].lines.find((line) => line.accountCode === "DEBI");
+  assert.equal(debtorLine.externalId, 14);
+  assert.equal(debtorLine.debitCents, 2400);
+  assert.deepEqual(plan.missingInvoices, ["25-060"]);
 });
 
 test("rejects conflicting D-code assignments for one invoice", () => {

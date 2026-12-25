@@ -30,15 +30,27 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     created = true;
     await connection.query(`USE \`${database}\``);
     await connection.query("SET FOREIGN_KEY_CHECKS = 0");
+    const [[yearTable]] = await connection.query(
+      "SELECT COUNT(*) AS aantal FROM information_schema.tables WHERE table_schema = ? AND table_name = 'boekjaren'",
+      [source],
+    );
+    if (Number(yearTable.aantal)) {
+      const [[schema]] = await connection.query(`SHOW CREATE TABLE \`${source}\`.\`boekjaren\``);
+      await connection.query(schema["Create Table"]);
+    }
     for (const table of [
       "journaalposten", "journaalregels", "banktransacties", "facturen", "factuurregels",
       "inkoopfacturen", "inkoopfactuurregels", "grootboekrekeningen", "externen",
       "boekhoudinstellingen", "producten_diensten", "bank_boeknummer_reeksen",
+      "rubrieken",
     ]) {
       const [[schema]] = await connection.query(`SHOW CREATE TABLE \`${source}\`.\`${table}\``);
       await connection.query(schema["Create Table"]);
     }
     await connection.query("SET FOREIGN_KEY_CHECKS = 1");
+    await connection.query(fs.readFileSync(
+      path.join(root, "server/migrations/016_externe_beginstanden.sql"), "utf8",
+    ));
     await connection.query(fs.readFileSync(
       path.join(root, "server/migrations/021_factuurregels_negatieve_bedragen.sql"),
       "utf8",
@@ -96,7 +108,40 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
       (10,'X','Kruispost algemeen','BALANS','debit',0),
       (11,'BTWV','Btw kwartaalafsluiting','BALANS','credit',0)`);
     await connection.query("INSERT INTO externen (id,code,naam,relatietype) VALUES (1,'K','Klant','klant'),(2,'L','Leverancier','leverancier')");
-    await connection.query("INSERT INTO boekhoudinstellingen (id,voorbelasting_rekening_id,af_te_dragen_rekening_id,verkooprekening_ids,geconfigureerd,boekjaar,start_factuurnummer,bankrekening_id) VALUES (1,2,2,'[3]',1,2026,1,6)");
+    await connection.query("INSERT INTO rubrieken (nummer, Omschrijving) VALUES (4, 'Kosten')");
+    if (Number(yearTable.aantal)) {
+      await connection.query("INSERT INTO boekjaren (jaar, beginstanden_beschikbaar) VALUES (2026, 1)");
+    }
+    await connection.query("INSERT INTO boekhoudinstellingen (id,voorbelasting_rekening_id,af_te_dragen_rekening_id,verkooprekening_ids,geconfigureerd,boekjaar,start_factuurnummer,bankrekening_id) VALUES (1,2,2,'[]',1,2026,1,6)");
+    if (!Number(yearTable.aantal)) {
+      const fiscalYearMigration = fs.readFileSync(
+        path.join(root, "server/migrations/028_boekjaren.sql"), "utf8",
+      );
+      for (const statement of fiscalYearMigration.split(/;\s*(?:\r?\n|$)/).map((part) => part.trim()).filter(Boolean)) {
+        await connection.query(statement);
+      }
+    }
+    const openingMigration = fs.readFileSync(
+      path.join(root, "server/migrations/029_boekjaar_beginstanden.sql"), "utf8",
+    );
+    const [createOpeningTable] = openingMigration
+      .split(/;\s*(?:\r?\n|$)/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    await connection.query(createOpeningTable);
+    await connection.query(
+      "ALTER TABLE externe_beginstanden ADD COLUMN boekjaar SMALLINT UNSIGNED NULL FIRST",
+    );
+    await connection.query(
+      "UPDATE grootboekrekeningen SET beginstand = 100 WHERE id IN (1, 4)",
+    );
+    await connection.query(
+      `INSERT INTO externe_beginstanden
+       (grootboekrekening_id, externe_id, bedrag) VALUES (1, 1, 100), (4, 2, 100)`,
+    );
+    for (const statement of openingMigration.split(/;\s*(?:\r?\n|$)/).map((part) => part.trim()).filter(Boolean)) {
+      await connection.query(statement);
+    }
 
     const probe = net.createServer();
     await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
@@ -107,19 +152,114 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
       env: { ...process.env, DB_NAME: database, API_PORT: String(port) },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    server.stderr.on("data", (chunk) => process.stderr.write(chunk));
     await Promise.race([
       once(server.stdout, "data"),
       once(server, "exit").then(() => { throw new Error("De testserver is gestopt."); }),
     ]);
     const base = `http://127.0.0.1:${port}/api`;
-    async function request(url, method, data) {
+    async function request(url, method, data, headers = {}) {
       const response = await fetch(base + url, {
         method,
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...headers },
         ...(data ? { body: JSON.stringify(data) } : {}),
       });
       return { status: response.status, body: response.status === 204 ? null : await response.json() };
     }
+    const initialSettings = await request("/boekhoudinstellingen", "GET");
+    assert.equal(initialSettings.status, 200);
+    assert.equal(initialSettings.body.openingBalancesAvailable, true);
+    const settings2027 = await request("/boekhoudinstellingen", "PUT", {
+      ...initialSettings.body, fiscalYear: 2027, paymentTermDays: 30,
+    });
+    assert.equal(settings2027.status, 200);
+    assert.equal(settings2027.body.openingBalancesAvailable, false);
+    assert.deepEqual(settings2027.body.fiscalYears, [2026, 2027]);
+    const staleSettings = await request("/boekhoudinstellingen", "PUT", {
+      ...initialSettings.body, paymentTermDays: 30,
+    }, { "X-Actief-Boekjaar": "2026" });
+    assert.equal(staleSettings.status, 409);
+    assert.equal((await request("/boekhoudinstellingen", "GET")).body.fiscalYear, 2027);
+    const newAccount = {
+      rekeningcode: "JAARTEST", naam: "Jaartest", categorie: "BALANS",
+      normale_zijde: "debit", externe_verplicht: false, beginstand: 10, reknr: "4999",
+    };
+    assert.equal((await request("/grootboekrekeningen", "POST", newAccount)).status, 201);
+    const zeroAccount = await request("/grootboekrekeningen", "POST", {
+      ...newAccount, rekeningcode: "JAARZERO", beginstand: 0,
+    });
+    assert.equal(zeroAccount.status, 201);
+    const accountUrl = `/grootboekrekeningen/${zeroAccount.body.id}`;
+    const zeroAccountSettings = { ...newAccount, rekeningcode: "JAARZERO" };
+    assert.equal((await request(accountUrl, "PATCH", zeroAccountSettings)).status, 200);
+    assert.equal((await request(accountUrl, "PATCH", {
+      ...zeroAccountSettings, naam: "Gewijzigd", beginstand: 0,
+    })).status, 200);
+    assert.equal((await request(accountUrl, "PATCH", {
+      ...zeroAccountSettings, beginstand: 0, externe_verplicht: true, externe_beginstanden: [],
+    })).status, 200);
+    await connection.query(
+      `UPDATE grootboekrekening_beginstanden
+       SET bedrag = 10 WHERE boekjaar = 2027 AND grootboekrekening_id = ?`,
+      [zeroAccount.body.id],
+    );
+    await connection.query(
+      "INSERT INTO externe_beginstanden (boekjaar, grootboekrekening_id, externe_id, bedrag) VALUES (2027, ?, 1, 10)",
+      [zeroAccount.body.id],
+    );
+    const externalAccount = { ...zeroAccountSettings, externe_verplicht: true };
+    assert.equal((await request(accountUrl, "PATCH", {
+      ...externalAccount, naam: "Gewijzigd",
+    })).status, 200);
+    assert.equal((await request(accountUrl, "PATCH", {
+      ...externalAccount, normale_zijde: "credit",
+    })).status, 409);
+    const [externalBalances] = await connection.query(
+      "SELECT bedrag FROM externe_beginstanden WHERE boekjaar = 2027 AND grootboekrekening_id = ?",
+      [zeroAccount.body.id],
+    );
+    assert.deepEqual(externalBalances.map((row) => Number(row.bedrag)), [10]);
+    const settings2027Data = await request("/startgegevens");
+    assert.equal(
+      Number(settings2027Data.body.grootboekrekeningen.find((account) => account.id === zeroAccount.body.id).beginstand),
+      10,
+    );
+    await connection.query(
+      "UPDATE grootboekrekening_beginstanden SET bedrag = 0 WHERE boekjaar = 2027",
+    );
+    await connection.query(
+      "DELETE FROM externe_beginstanden WHERE boekjaar = 2027",
+    );
+    const active2027 = await request("/boekjaren/2027/beginstanden/activeren", "POST", {});
+    assert.equal(active2027.status, 200);
+    const settings2026Check = await request("/boekhoudinstellingen", "PUT", {
+      ...settings2027.body, fiscalYear: 2026,
+    });
+    assert.equal(settings2026Check.status, 200);
+    const settings2026Data = await request("/startgegevens");
+    assert.equal(
+      Number(settings2026Data.body.grootboekrekeningen.find((account) => account.id === zeroAccount.body.id).beginstand),
+      0,
+    );
+    assert.equal((await request("/boekjaren/2026/afsluitvoorbeeld?resultaatrekening_id=6", "GET")).status, 200);
+    const settings2026 = await request("/boekhoudinstellingen", "GET");
+    assert.equal(settings2026.status, 200);
+    assert.equal(settings2026.body.openingBalancesAvailable, true);
+    const preview = await request("/boekjaren/2026/afsluitvoorbeeld?resultaatrekening_id=6", "GET");
+    assert.equal(preview.status, 200);
+    assert.equal(preview.body.profit, "0.00");
+    assert.equal(preview.body.nextYear, 2027);
+    assert.equal((await request("/boekjaren/2027/beginstanden/overnemen", "POST", {
+      resultAccountId: 6,
+    })).status, 409);
+    const carriedForward = await request("/boekjaren/2027/beginstanden/overnemen", "POST", {
+      resultAccountId: 6, replace: true,
+    });
+    assert.equal(carriedForward.status, 200, JSON.stringify(carriedForward.body));
+    assert.equal(carriedForward.body.sourceYear, 2026);
+    assert.equal((await request("/boekjaren/2026/afsluitvoorbeeld?resultaatrekening_id=3", "GET")).status, 409);
+    const [[previewPostingCount]] = await connection.query("SELECT COUNT(*) AS aantal FROM journaalposten");
+    assert.equal(Number(previewPostingCount.aantal), 0);
     const [settlementSalesPosting] = await connection.query(
       `INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving, referentie)
        VALUES ('2026-04-01', 'VF-SETTLE-SALES', 'Verkoopfactuur', 'SETTLE-SALES')`,
@@ -163,6 +303,22 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
       );
       settlementSalesSources.push(posting.insertId);
     }
+    const populatedPreview = await request("/boekjaren/2026/afsluitvoorbeeld?resultaatrekening_id=6", "GET");
+    assert.equal(populatedPreview.status, 200);
+    assert.equal(populatedPreview.body.profit, "80.00");
+    assert.equal(populatedPreview.body.externalOpenings.length, 2);
+    assert.equal(
+      populatedPreview.body.externalOpenings.find((opening) =>
+        opening.accountId === 1 && opening.externalId === 1,
+      )?.amount,
+      "100.00",
+    );
+    assert.equal(
+      populatedPreview.body.externalOpenings.find((opening) =>
+        opening.accountId === 4 && opening.externalId === 2,
+      )?.amount,
+      "100.00",
+    );
     const salesSettlementUrl = `/facturen/${settlementSalesInvoice.insertId}/afboekingen`;
     const salesSettlements = await request(salesSettlementUrl, "GET");
     assert.equal(salesSettlements.status, 200);
@@ -170,6 +326,33 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     const salesCashLine = salesSettlements.body.journaalregels.find(
       (line) => Number(line.journaalpost_id) === settlementSalesSources[0],
     );
+    await connection.query("UPDATE boekhoudinstellingen SET boekjaar = 2027 WHERE id = 1");
+    assert.equal((await request(`/journaalposten/${settlementSalesSources[0]}`, "DELETE")).status, 409);
+    assert.equal((await request(`/facturen/${settlementSalesInvoice.insertId}`, "DELETE")).status, 409);
+    assert.equal((await request(salesSettlementUrl, "POST", {
+      journaalpost_id: settlementSalesSources[0], journaalregel_nummer: salesCashLine.regelnummer, bedrag: 15,
+    })).status, 409);
+    await connection.query(
+      "UPDATE journaalposten SET boekdatum = '2027-01-02' WHERE id = ?",
+      [settlementSalesSources[0]],
+    );
+    assert.equal((await request(salesSettlementUrl, "POST", {
+      journaalpost_id: settlementSalesSources[0], journaalregel_nummer: salesCashLine.regelnummer, bedrag: 15,
+    }, { "X-Actief-Boekjaar": "2026" })).status, 409);
+    const previousYearSettlement = await request(salesSettlementUrl, "POST", {
+      journaalpost_id: settlementSalesSources[0], journaalregel_nummer: salesCashLine.regelnummer, bedrag: 15,
+    });
+    assert.equal(previousYearSettlement.status, 201);
+    const crossYearAllocations = await request(salesSettlementUrl, "GET");
+    assert.equal(crossYearAllocations.body.afgeboekt, 15);
+    assert.equal((await request(
+      `${salesSettlementUrl}/${crossYearAllocations.body.afboekingen[0].id}`, "DELETE",
+    )).status, 200);
+    await connection.query(
+      "UPDATE journaalposten SET boekdatum = '2026-04-02' WHERE id = ?",
+      [settlementSalesSources[0]],
+    );
+    await connection.query("UPDATE boekhoudinstellingen SET boekjaar = 2026 WHERE id = 1");
     assert.equal((await request(salesSettlementUrl, "POST", {
       journaalpost_id: settlementSalesSources[0], journaalregel_nummer: salesCashLine.regelnummer, bedrag: 15,
     })).status, 201);
@@ -441,6 +624,13 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
       tegenpartij_rekeningnummer: "NL11BANK0000000001",
       omschrijving: "Banktest",
     };
+    const wrongYearImport = await request("/banktransacties/import", "POST", {
+      transacties: [bankImport, { ...bankImport, bank_referentie: "ander-jaar", boekdatum: "2027-01-01" }],
+    });
+    assert.equal(wrongYearImport.status, 409);
+    assert.match(wrongYearImport.body.fout, /boekjaar 2026/);
+    const [[unimported]] = await connection.query("SELECT COUNT(*) AS aantal FROM banktransacties");
+    assert.equal(Number(unimported.aantal), 0);
     const firstBankImport = await request("/banktransacties/import", "POST", {
       transacties: [bankImport],
     });
@@ -508,9 +698,38 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
         { rekeningcode: "BANK", debet_bedrag: 0, credit_bedrag: 12 },
       ],
     };
+    const wrongYearJournal = await request("/journaalposten", "POST", {
+      ...journalEntry, boekdatum: "2027-01-01",
+    });
+    assert.equal(wrongYearJournal.status, 409);
+    assert.match(wrongYearJournal.body.fout, /boekjaar 2026/);
     const createdJournalEntry = await request("/journaalposten", "POST", journalEntry);
     assert.equal(createdJournalEntry.status, 201);
     assert.equal(createdJournalEntry.body.boekcode, "D01");
+    assert.equal((await request(
+      `/journaalposten/${createdJournalEntry.body.id}`, "PATCH",
+      { ...journalEntry, boekdatum: "2027-01-01" },
+    )).status, 409);
+    await connection.query("UPDATE boekhoudinstellingen SET boekjaar = 2027 WHERE id = 1");
+    assert.equal((await request(
+      `/journaalposten/${createdJournalEntry.body.id}`, "PATCH",
+      { ...journalEntry, boekdatum: "2027-01-01" },
+    )).status, 409);
+    const newYearJournal = await request("/journaalposten", "POST", {
+      ...journalEntry, boekdatum: "2027-01-01", boeknummer: "BOOKCODE-2027",
+    });
+    assert.equal(newYearJournal.status, 201);
+    assert.equal((await request(`/journaalposten/${newYearJournal.body.id}`, "DELETE")).status, 204);
+    await connection.query("UPDATE boekhoudinstellingen SET boekjaar = 2026 WHERE id = 1");
+    await connection.beginTransaction();
+    await connection.query("UPDATE boekhoudinstellingen SET boekjaar = 2027 WHERE id = 1");
+    const concurrentJournal = request("/journaalposten", "POST", {
+      ...journalEntry, boeknummer: "CONCURRENT-YEAR",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await connection.commit();
+    assert.equal((await concurrentJournal).status, 409);
+    await connection.query("UPDATE boekhoudinstellingen SET boekjaar = 2026 WHERE id = 1");
     const updatedJournalEntry = await request(
       `/journaalposten/${createdJournalEntry.body.id}`,
       "PATCH",
@@ -537,6 +756,9 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
       regels: [{ omschrijving: "Kosten", grootboekrekening_id: 5, netto_bedrag: 100, btw_percentage: 21 }],
     };
     assert.equal((await request("/inkoopfacturen", "POST", { ...purchase, boekcode: "K001" })).status, 400);
+    assert.equal((await request("/inkoopfacturen", "POST", {
+      ...purchase, factuurdatum: "2027-01-01",
+    })).status, 409);
     const createdPurchase = await request("/inkoopfacturen", "POST", purchase);
     assert.equal(createdPurchase.status, 201);
     assert.equal(createdPurchase.body.journaalpost.description, "Kosten");
@@ -554,6 +776,9 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     assert.equal((await request("/facturen", "POST", { ...invoice, totaal: 120 })).status, 400);
     assert.equal((await request("/facturen", "POST", { ...invoice, factuurdatum: "2026-02-30" })).status, 400);
     assert.equal((await request("/facturen", "POST", { ...invoice, boekcode: "D001" })).status, 400);
+    assert.equal((await request("/facturen", "POST", {
+      ...invoice, factuurdatum: "2027-01-01",
+    })).status, 409);
     const createdInvoice = await request("/facturen", "POST", invoice);
     assert.equal(createdInvoice.status, 201);
     const [[createdInvoicePosting]] = await connection.query(
@@ -1134,6 +1359,16 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
         },
       ],
     };
+    assert.equal((await request("/platformtourboekingen", "POST", {
+      ...platformBooking, factuurdatum: "2027-01-01",
+    })).status, 409);
+    await connection.query(
+      "UPDATE banktransacties SET boekdatum = '2027-01-01' WHERE id = ?", [bankRow.id],
+    );
+    assert.equal((await request("/platformtourboekingen", "POST", platformBooking)).status, 409);
+    await connection.query(
+      "UPDATE banktransacties SET boekdatum = '2026-04-01' WHERE id = ?", [bankRow.id],
+    );
     const createdPlatformBooking = await request(
       "/platformtourboekingen",
       "POST",

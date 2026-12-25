@@ -53,6 +53,7 @@ h1, h2 {
   transition-duration: 0.4s;
   border-radius: 5px;
   border: 1px solid var(--color-border);
+  background: darkgreen;
   font-size: 10px;
   padding: 2px 5px;
 }
@@ -62,11 +63,12 @@ h1, h2 {
 }
 
 .pill-onbekend {
-  color: #8f5738;
+  color:var(--color-red-800);
 }
 
 .status-onbekend {
-  background-color: #8f5738;
+  background-color: var(--color-red-800);
+  color: white;
 }
 
 .pill-te-laat {
@@ -76,5 +78,5 @@ h1, h2 {
 }
 
 .status-te-laat {
-  background-color: #a44f35;
+  background-color: var(--color-red-800);
 }

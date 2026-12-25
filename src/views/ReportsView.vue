@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, ref } from "vue";
+import { computed, inject, ref, watch } from "vue";
 import { calculateOverviewData } from "../overviewData.mjs";
 
 const {
@@ -11,35 +11,37 @@ const {
   shortDate,
   closeVatQuarter,
   vatCloseSaving,
+  accountRoleSettings,
 } = inject("bookkeeping");
 
-function latestClosedVatPeriod() {
+function latestClosedVatPeriod(year) {
   const now = new Date();
-  let year = now.getFullYear();
+  if (year < now.getFullYear()) return `${year}-Q4`;
+  if (year > now.getFullYear()) return `${year}-Q1`;
   let quarter = Math.floor(now.getMonth() / 3) + 1;
   const quarterEnd = new Date(year, quarter * 3, 0);
   const todayKey = `${year}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const quarterEndKey = `${quarterEnd.getFullYear()}-${String(quarterEnd.getMonth() + 1).padStart(2, "0")}-${String(quarterEnd.getDate()).padStart(2, "0")}`;
   if (todayKey <= quarterEndKey) {
     quarter -= 1;
-    if (quarter === 0) {
-      year -= 1;
-      quarter = 4;
-    }
+    if (quarter === 0) quarter = 1;
   }
   return `${year}-Q${quarter}`;
 }
 
-const vatPeriodKey = ref(latestClosedVatPeriod());
+const vatPeriodKey = ref("");
+watch(
+  () => accountRoleSettings.value.fiscalYear,
+  (year) => { vatPeriodKey.value = latestClosedVatPeriod(year); },
+  { immediate: true },
+);
 const vatPeriodOptions = computed(() => {
-  const now = new Date();
-  const currentQuarter = Math.floor(now.getMonth() / 3) + 1;
-  return Array.from({ length: 12 }, (_, offset) => {
-    const date = new Date(now.getFullYear(), (currentQuarter - offset - 1) * 3, 1);
-    const quarter = Math.floor(date.getMonth() / 3) + 1;
+  const year = accountRoleSettings.value.fiscalYear;
+  return Array.from({ length: 4 }, (_, offset) => {
+    const quarter = 4 - offset;
     return {
-      key: `${date.getFullYear()}-Q${quarter}`,
-      label: `Q${quarter} ${date.getFullYear()}`,
+      key: `${year}-Q${quarter}`,
+      label: `Q${quarter} ${year}`,
     };
   });
 });
@@ -52,6 +54,7 @@ const overview = computed(() =>
     ledgerEntries: ledgerEntries.value,
     ledgerAccounts,
     vatPeriod: vatPeriod.value,
+    fiscalYear: accountRoleSettings.value.fiscalYear,
   }),
 );
 const displayAmount = (value) =>

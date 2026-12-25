@@ -36,7 +36,7 @@ ssh "${ssh_options[@]}" "$server" "mkdir -p '$release/server' '$release/src' '$r
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
   package.json package-lock.json "$server:$release/"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
-  server/package.json server/index.js server/db.js server/accounts.js server/sourceLinks.js \
+  server/package.json server/index.js server/db.js server/accounts.js server/sourceLinks.js server/fiscalYearClosing.js \
   "$server:$release/server/"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
   src/invoiceNumber.mjs "$server:$release/src/"

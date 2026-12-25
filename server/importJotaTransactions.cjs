@@ -5,19 +5,17 @@ const mysql = require("mysql2/promise");
 
 dotenv.config({ quiet: true });
 
-const sourcePath = path.resolve(__dirname, "../import/jota2026.Transacties.txt");
-const importPrefix = "J26-";
-const importReference = "Jota2026 import";
+const defaultYear = 2026;
 const legacyCustomerAccounts = new Set([
-  "AMEX", "BURNS", "H2G", "HTG", "SIMO", "TBL",
+  "AMEX", "BURNS", "GYG", "H2G", "HTG", "SIMO", "TBL", "WHOIS",
 ]);
 const requiredColumns = [
   "Date", "Nr", "Doc", "DocInvoice", "Description", "AccountDebit",
-  "AccountCredit", "Amount", "VatCode", "Cc1", "Cc1Des", "Cc3",
-  "Cc3Des", "VatRate", "VatTaxable", "VatPosted",
+  "AccountCredit", "Amount", "VatCode", "Cc3", "Cc3Des", "VatRate",
+  "VatTaxable", "VatPosted",
 ];
 
-function parseSemicolonCsv(text) {
+function parseDelimitedCsv(text, delimiter) {
   const records = [];
   let record = [];
   let field = "";
@@ -32,7 +30,7 @@ function parseSemicolonCsv(text) {
       } else {
         quoted = !quoted;
       }
-    } else if (character === ";" && !quoted) {
+    } else if (character === delimiter && !quoted) {
       record.push(field);
       field = "";
     } else if ((character === "\n" || character === "\r") && !quoted) {
@@ -62,11 +60,43 @@ function parseSemicolonCsv(text) {
   }
 
   return records.slice(1).map((cells, index) => {
-    if (cells.length !== headers.length) {
+    let normalizedCells = cells;
+    if (cells.length > headers.length) {
+      const descriptionIndex = headers.indexOf("Description");
+      const debitAccountIndex = headers.indexOf("AccountDebit");
+      const extraFields = cells.length - headers.length;
+      if (descriptionIndex < 0 || debitAccountIndex <= descriptionIndex) {
+        throw new Error(`Regel ${index + 2} heeft ${cells.length} velden; ${headers.length} verwacht.`);
+      }
+      normalizedCells = [
+        ...cells.slice(0, descriptionIndex),
+        cells.slice(descriptionIndex, debitAccountIndex + extraFields).join(delimiter),
+        ...cells.slice(debitAccountIndex + extraFields),
+      ];
+    }
+    if (normalizedCells.length !== headers.length) {
       throw new Error(`Regel ${index + 2} heeft ${cells.length} velden; ${headers.length} verwacht.`);
     }
-    return Object.fromEntries(headers.map((header, column) => [header, cells[column]]));
+    const row = Object.fromEntries(headers.map((header, column) => [header, normalizedCells[column]]));
+    row.Cc1 ??= "";
+    row.Cc1Des ??= "";
+    return row;
   });
+}
+
+function detectDelimiter(text) {
+  const header = text.split(/\r?\n/, 1)[0].replace(/^\uFEFF/, "");
+  return [";", ",", "\t"].reduce((best, delimiter) =>
+    header.split(delimiter).length > header.split(best).length ? delimiter : best,
+  ";");
+}
+
+function parseTransactionFile(text) {
+  return parseDelimitedCsv(text, detectDelimiter(text));
+}
+
+function parseSemicolonCsv(text) {
+  return parseDelimitedCsv(text, ";");
 }
 
 function parseDecimal(value, label) {
@@ -92,9 +122,11 @@ function parseCents(value, label) {
 }
 
 function parseDate(value, label) {
-  const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(String(value ?? "").trim());
-  if (!match) throw new Error(`${label} is geen geldige datum: ${value}.`);
-  const [, day, month, year] = match;
+  const text = String(value ?? "").trim();
+  const dmy = /^(\d{2})-(\d{2})-(\d{4})$/.exec(text);
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!dmy && !iso) throw new Error(`${label} is geen geldige datum: ${value}.`);
+  const [, year, month, day] = iso ?? [null, dmy[3], dmy[2], dmy[1]];
   const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
   if (
     date.getUTCFullYear() !== Number(year) ||
@@ -131,7 +163,7 @@ function journalBookCode(sourceCode) {
   return code === "D??" ? "D17" : code || null;
 }
 
-function sourceBookNumber(row, date) {
+function sourceBookNumber(row, date, importPrefix = "J26-") {
   const sourceCode = row.Nr.trim();
   const sourceDocument = row.Doc.trim();
   const code = sourceCode
@@ -328,7 +360,18 @@ function buildSourceLines(row, accounts, externals) {
   ];
 }
 
-function buildImportPlan({ rows, invoices, invoiceLines, accounts, externals }) {
+function buildImportPlan({
+  rows,
+  invoices,
+  invoiceLines,
+  accounts,
+  externals,
+  year = defaultYear,
+  includeBankPostings = false,
+  existingBookNumbers = [],
+}) {
+  const importPrefix = `J${String(year).slice(-2)}-`;
+  const importReference = `Jota${year} import`;
   const invoicesByNumber = new Map(
     invoices.map((invoice) => [String(invoice.factuurnummer), invoice]),
   );
@@ -342,14 +385,12 @@ function buildImportPlan({ rows, invoices, invoiceLines, accounts, externals }) 
   const matchedInvoiceRows = new Set();
   const invoiceDCodeByNumber = new Map();
   const invoiceNumberByDCode = new Map();
+  const missingInvoiceNumbers = new Set();
   for (const [index, row] of rows.entries()) {
     const sourceCode = row.Nr.trim();
     const invoiceNumber = row.DocInvoice.trim();
-    if (/^D\d{2}$/.test(sourceCode) && invoiceNumber) {
-      const invoice = invoicesByNumber.get(invoiceNumber);
-      if (!invoice) {
-        throw new Error(`D-regel ${index + 2} verwijst naar niet-opgeslagen factuur ${invoiceNumber}.`);
-      }
+    const invoice = invoiceNumber ? invoicesByNumber.get(invoiceNumber) : null;
+    if (/^D\d{2}$/.test(sourceCode) && invoiceNumber && invoice) {
       if (invoice.journaalpost_id === null || invoice.journaalpost_id === undefined) {
         throw new Error(`Factuur ${invoiceNumber} heeft nog geen gekoppelde journaalpost.`);
       }
@@ -369,8 +410,9 @@ function buildImportPlan({ rows, invoices, invoiceLines, accounts, externals }) 
     }
 
     if (!sourceCode.startsWith("D") || !invoiceNumber) continue;
-    if (!invoicesByNumber.has(invoiceNumber)) {
-      throw new Error(`D-regel ${index + 2} verwijst naar niet-opgeslagen factuur ${invoiceNumber}.`);
+    if (!invoice) {
+      missingInvoiceNumbers.add(invoiceNumber);
+      continue;
     }
     const sourceAmount = Math.abs(parseCents(row.Amount, `Bedrag op regel ${index + 2}`));
     const accountCodes = new Set([
@@ -392,7 +434,9 @@ function buildImportPlan({ rows, invoices, invoiceLines, accounts, externals }) 
 
   const unmatchedInvoiceLines = [...invoiceLinesByNumber.entries()]
     .flatMap(([number, lines]) =>
-      lines.filter((line) => !line.matched).map((line) => `${number}/${line.rekeningcode}`),
+      rows.some((row) => row.DocInvoice.trim() === number)
+        ? lines.filter((line) => !line.matched).map((line) => `${number}/${line.rekeningcode}`)
+        : [],
     );
   if (unmatchedInvoiceLines.length) {
     throw new Error(
@@ -417,10 +461,14 @@ function buildImportPlan({ rows, invoices, invoiceLines, accounts, externals }) 
 
   const candidateGroups = new Map();
   let bankRowsExcluded = 0;
+  let bankRowsIncluded = 0;
   for (const [index, row] of rows.entries()) {
     if (bankGroupKeys.has(rowGroupKey(row))) {
-      bankRowsExcluded += 1;
-      continue;
+      if (!includeBankPostings) {
+        bankRowsExcluded += 1;
+        continue;
+      }
+      bankRowsIncluded += 1;
     }
     if (matchedInvoiceRows.has(index)) continue;
     const key = rowGroupKey(row);
@@ -455,7 +503,7 @@ function buildImportPlan({ rows, invoices, invoiceLines, accounts, externals }) 
         `Importboeking ${first.Nr || "(leeg)"} ${first.Doc} is niet in balans: ${debitCents} debetcent tegenover ${creditCents} creditcent.`,
       );
     }
-    const bookNumber = sourceBookNumber(first, date);
+    const bookNumber = sourceBookNumber(first, date, importPrefix);
     groups.push({
       date,
       bookNumber,
@@ -471,8 +519,17 @@ function buildImportPlan({ rows, invoices, invoiceLines, accounts, externals }) 
     dRows += groupRows.filter((row) => row.Nr.trim().startsWith("D")).length;
   }
 
+  const existingBookNumberSet = new Set(existingBookNumbers.map(String));
+  const existingImportBookNumbers = groups.filter((group) =>
+    existingBookNumberSet.has(group.bookNumber),
+  ).length;
+
   return {
+    year,
+    importPrefix,
+    importReference,
     groups,
+    missingInvoices: [...missingInvoiceNumbers].sort(),
     invoiceCodeUpdates: [...invoiceDCodeByNumber.entries()].map(([invoiceNumber, code]) => {
       const invoice = invoicesByNumber.get(invoiceNumber);
       return {
@@ -484,7 +541,11 @@ function buildImportPlan({ rows, invoices, invoiceLines, accounts, externals }) 
     sourceRows: rows.length,
     matchedInvoiceRows: matchedInvoiceRows.size,
     bankRowsExcluded,
-    bankGroupsExcluded: bankGroupKeys.size,
+    bankGroupsExcluded: includeBankPostings ? 0 : bankGroupKeys.size,
+    bankRowsIncluded,
+    bankGroupsIncluded: includeBankPostings ? bankGroupKeys.size : 0,
+    existingImportBookNumbers,
+    unusedImportBookNumbers: groups.length - existingImportBookNumbers,
     importedSourceRows,
     dRows,
     vatRows,
@@ -498,6 +559,7 @@ function buildBankImportPlan({
   externals,
   bankAccountCode,
   existingBookNumbers = [],
+  year = defaultYear,
 }) {
   const accountMap = new Map(accounts.map((account) => [
     String(account.rekeningcode).toUpperCase(),
@@ -662,6 +724,7 @@ function buildBankImportPlan({
   }).length;
 
   return {
+    year,
     sourceGroups: sourceGroups.length,
     groups,
     ambiguousSourceGroups,
@@ -672,7 +735,7 @@ function buildBankImportPlan({
   };
 }
 
-async function loadImportContext(connection) {
+async function loadImportContext(connection, year = defaultYear) {
   const [invoices] = await connection.query(
     `SELECT f.id, f.factuurnummer, f.journaalpost_id, j.boekcode
      FROM facturen f
@@ -695,11 +758,21 @@ async function loadImportContext(connection) {
      FROM externen
      WHERE actief = 1`,
   );
-  return { invoices, invoiceLines, accounts, externals };
+  const [existingEntries] = await connection.query(
+     "SELECT boeknummer FROM journaalposten WHERE boeknummer LIKE ?",
+     [`J${String(year).slice(-2)}-%`],
+  );
+  return {
+     invoices,
+     invoiceLines,
+     accounts,
+     externals,
+     existingBookNumbers: existingEntries.map((entry) => entry.boeknummer),
+  };
 }
 
-async function loadBankImportContext(connection) {
-  const context = await loadImportContext(connection);
+async function loadBankImportContext(connection, year = defaultYear) {
+  const context = await loadImportContext(connection, year);
   const [[settings]] = await connection.query(
     "SELECT bankrekening_id FROM boekhoudinstellingen WHERE id = 1",
   );
@@ -761,6 +834,8 @@ async function applyBankImportPlan(plan) {
 }
 
 async function importPlan(connection, plan) {
+  const importPrefix = plan.importPrefix ?? "J26-";
+  const importReference = plan.importReference ?? "Jota2026 import";
   const [existingRows] = await connection.query(
     `SELECT id, boeknummer, boekdatum, boekcode, omschrijving, referentie
      FROM journaalposten
@@ -869,20 +944,46 @@ async function updateInvoiceDCodeLinks(connection, updates) {
 }
 
 function printPreview(plan) {
-  console.log("Jota2026-transactie-import gecontroleerd:");
+  const totalDebitCents = plan.groups.reduce(
+    (total, group) => total + group.lines.reduce((sum, line) => sum + line.debitCents, 0),
+    0,
+  );
+  const totalCreditCents = plan.groups.reduce(
+    (total, group) => total + group.lines.reduce((sum, line) => sum + line.creditCents, 0),
+    0,
+  );
+  const dates = plan.groups.map((group) => group.date).sort();
+  const formatCents = (cents) => (cents / 100).toLocaleString("nl-NL", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  console.log(`Jota${plan.year}-transactie-import gecontroleerd:`);
   console.log(`  Bronregels: ${plan.sourceRows}`);
+  console.log(`  Boekdatums: ${dates[0] ?? "—"} t/m ${dates.at(-1) ?? "—"}`);
   console.log(`  Bestaande factuurregels overgeslagen: ${plan.matchedInvoiceRows}`);
-  console.log(`  Bankgroepen voor verwerking via Bank-tab overgeslagen: ${plan.bankGroupsExcluded} (${plan.bankRowsExcluded} regels)`);
+  console.log(`  Facturen niet in administratie, bronboekingen worden meegenomen: ${plan.missingInvoices.length}`);
+  if (plan.missingInvoices.length) {
+    const shown = plan.missingInvoices.slice(0, 20);
+    console.log(`    ${shown.join(", ")}${shown.length < plan.missingInvoices.length ? ", …" : ""}`);
+  }
+  if (plan.bankGroupsIncluded) {
+    console.log(`  Bankgroepen als journaalposten meegenomen: ${plan.bankGroupsIncluded} (${plan.bankRowsIncluded} regels)`);
+  } else {
+    console.log(`  Bankgroepen overgeslagen: ${plan.bankGroupsExcluded} (${plan.bankRowsExcluded} regels)`);
+  }
   console.log(`  Overige bronregels: ${plan.importedSourceRows}`);
   console.log(`  Aanvullende D-regels, inclusief D??: ${plan.dRows}`);
   console.log(`  Regels met btw uit VatRate: ${plan.vatRows}`);
-  console.log(`  Journaalposten om toe te voegen: ${plan.groups.length}`);
+  console.log(`  Journaalposten in importplan: ${plan.groups.length}`);
+  console.log(`  Boeknummers al aanwezig (worden op importherkenning gecontroleerd): ${plan.existingImportBookNumbers}`);
+  console.log(`  Boeknummers nieuw: ${plan.unusedImportBookNumbers}`);
+  console.log(`  Totaal debet / credit: €${formatCents(totalDebitCents)} / €${formatCents(totalCreditCents)}`);
   console.log(`  D??-posten als D17 groeperen: ${plan.groups.filter((group) => group.sourceCode === "D??").length}`);
   console.log(`  Factuurboekingen aan D-code koppelen: ${plan.invoiceCodeUpdates.length}`);
 }
 
 function printBankPreview(plan) {
-  console.log("Jota2026-bankboekingen gecontroleerd:");
+  console.log(`Jota${plan.year}-bankboekingen gecontroleerd:`);
   console.log(`  Bankgroepen in bronbestand: ${plan.sourceGroups}`);
   console.log(`  Eenduidig gekoppeld en nog niet geboekt: ${plan.groups.length}`);
   console.log(`  Ambigue bronregels overgeslagen: ${plan.ambiguousSourceGroups}`);
@@ -894,17 +995,39 @@ function printBankPreview(plan) {
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.some((argument) =>
-    !["--apply", "--dry-run", "--book-banks"].includes(argument),
-  )) {
-    throw new Error("Gebruik node server/importJotaTransactions.cjs [--dry-run|--apply] [--book-banks].");
+  const yearArguments = args.filter((argument) => argument.startsWith("--year="));
+  if (yearArguments.length > 1) {
+    throw new Error("Geef --year maar één keer op.");
   }
-  const bookBanks = args.includes("--book-banks");
-  const apply = args.includes("--apply");
-  if (bookBanks && apply && args.includes("--dry-run")) {
+  const year = yearArguments.length
+    ? Number(yearArguments[0].slice("--year=".length))
+    : defaultYear;
+  if (!Number.isInteger(year) || year < 1000 || year > 9999) {
+    throw new Error("Geef een geldig boekjaar op met --year=JJJJ.");
+  }
+  const options = args.filter((argument) => !argument.startsWith("--year="));
+  if (options.some((argument) =>
+    !["--apply", "--dry-run", "--book-banks", "--include-bank-postings"].includes(argument),
+  )) {
+    throw new Error("Gebruik node server/importJotaTransactions.cjs [--dry-run|--apply] [--book-banks|--include-bank-postings] [--year=JJJJ].");
+  }
+  const bookBanks = options.includes("--book-banks");
+  const includeBankPostings = options.includes("--include-bank-postings");
+  const apply = options.includes("--apply");
+  if (bookBanks && includeBankPostings) {
+    throw new Error("Kies óf --book-banks óf --include-bank-postings.");
+  }
+  if (bookBanks && apply && options.includes("--dry-run")) {
     throw new Error("Gebruik bij bankboekingen óf --dry-run óf --apply, niet beide.");
   }
-  const rows = parseSemicolonCsv(await fs.readFile(sourcePath, "utf8"));
+  const sourcePath = path.resolve(__dirname, `../import/jota${year}.Transacties.txt`);
+  const rows = parseTransactionFile(await fs.readFile(sourcePath, "utf8"));
+  for (const [index, row] of rows.entries()) {
+    const date = parseDate(row.Date, `Boekdatum op regel ${index + 2}`);
+    if (date.slice(0, 4) !== String(year)) {
+      throw new Error(`Regel ${index + 2} valt niet in boekjaar ${year}.`);
+    }
+  }
   const connection = await mysql.createConnection({
     host: process.env.DB_HOST || "127.0.0.1",
     port: Number(process.env.DB_PORT || 3306),
@@ -916,13 +1039,19 @@ async function main() {
   });
 
   try {
-    if (apply && !bookBanks) await connection.beginTransaction();
+    if (apply && !bookBanks) {
+      await connection.beginTransaction();
+      await connection.execute(
+        "INSERT INTO boekjaren (jaar) VALUES (?) ON DUPLICATE KEY UPDATE jaar = VALUES(jaar)",
+        [year],
+      );
+    }
     const context = bookBanks
-      ? await loadBankImportContext(connection)
-      : await loadImportContext(connection);
+      ? await loadBankImportContext(connection, year)
+      : await loadImportContext(connection, year);
     const plan = bookBanks
-      ? buildBankImportPlan({ rows, ...context })
-      : buildImportPlan({ rows, ...context });
+      ? buildBankImportPlan({ rows, ...context, year })
+      : buildImportPlan({ rows, ...context, year, includeBankPostings });
     if (bookBanks) {
       printBankPreview(plan);
       if (!apply) {
@@ -965,4 +1094,5 @@ module.exports = {
   buildBankImportPlan,
   buildImportPlan,
   parseSemicolonCsv,
+  parseTransactionFile,
 };

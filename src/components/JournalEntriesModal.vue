@@ -14,7 +14,8 @@ const {
   accountTotals,
   externeBeginstanden,
   ledgerAccounts,
-  ledgerEntries,
+  yearLedgerEntries,
+  openingBalancesAvailable,
   money,
   shortDate,
   partyName,
@@ -22,6 +23,7 @@ const {
 const closeButton = ref(null);
 
 const openingBalanceCents = computed(() => {
+  if (!openingBalancesAvailable.value) return undefined;
   if (props.account) {
     const cents = Math.round(Number(props.account.beginningBalance ?? 0) * 100);
     if (!Number.isSafeInteger(cents)) return undefined;
@@ -46,7 +48,7 @@ const openingBalanceCents = computed(() => {
 
 const entries = computed(() => {
   if (!props.account && !props.external) return [];
-  const matchedEntries = ledgerEntries.value.flatMap((entry) =>
+  const matchedEntries = yearLedgerEntries.value.flatMap((entry) =>
     entry.lines.flatMap((line, index) => {
       const matches = props.account
         ? line.account === props.account.code
@@ -97,6 +99,7 @@ const entryTotals = computed(() => {
   return { debit: cents.debit / 100, credit: cents.credit / 100 };
 });
 const balance = computed(() => {
+  if (!openingBalancesAvailable.value) return undefined;
   if (props.account) {
     return accountTotals.value.find((account) => account.code === props.account.code)?.balance;
   }

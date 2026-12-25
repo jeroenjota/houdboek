@@ -20,6 +20,8 @@ const {
   externeBeginstanden,
   createLedgerAccount,
   updateLedgerAccount,
+  openingBalancesAvailable,
+  accountRoleSettings,
   money,
 } = inject("bookkeeping");
 const createFormError = ref("");
@@ -114,6 +116,9 @@ async function create() {
       }
       account.beginningBalance =
         Math.round(account.beginningBalance * 100) / 100;
+      if (account.category === "W&V" && account.beginningBalance !== 0) {
+        throw new Error("Winst-en-verliesrekeningen mogen geen beginstand hebben.");
+      }
       if (!account.externalRequired && account.externalBalances.length) {
         throw new Error(
           "Verwijder eerst de externe beginstanden voordat je externe verplicht uitschakelt.",
@@ -143,11 +148,19 @@ async function create() {
           account.beginningBalance !== 0 &&
           Math.round(account.beginningBalance * 100) !==
             Math.round(externalBalanceTotal.value * 100) &&
+          openingBalancesAvailable.value &&
           !window.confirm(
             "De bestaande beginstand is nog niet verdeeld. Opslaan vervangt deze door de som van de ingevoerde externe beginstanden. Doorgaan?",
           )
-        )
+        ) {
           return;
+        }
+        if (
+          account.beginningBalance !== externalBalanceTotal.value &&
+          !openingBalancesAvailable.value
+        ) {
+          throw new Error("Verdeel de beginstand eerst over de juiste externen.");
+        }
         account.beginningBalance = externalBalanceTotal.value;
       }
       await updateLedgerAccount(account);
@@ -276,8 +289,8 @@ watch(
             <option value="credit">Credit</option>
           </select>
         </label>
-        <label class="col-span-2 grid gap-1 text-sm font-medium">
-          Beginstand
+        <label v-if="createForm.category === 'BALANS'" class="col-span-2 grid gap-1 text-sm font-medium">
+          Beginstand {{ accountRoleSettings.fiscalYear }}
           <input
             :value="
               editing && createForm.externalRequired
@@ -342,6 +355,9 @@ watch(
           class="col-span-8 text-xs">
           Maak de rekening aan met beginstand 0. Daarna kun je de beginstand per
           externe invoeren.
+        </p>
+        <p v-if="!openingBalancesAvailable" class="col-span-8 text-xs">
+          Beginstanden {{ accountRoleSettings.fiscalYear }} zijn nog niet beschikbaar; je kunt ze per rekening invoeren en daarna controleren.
         </p>
         <p v-if="createFormError" class="text-xs text-[#a46e48] sm:col-span-2">
           {{ createFormError }}

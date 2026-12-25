@@ -3,6 +3,7 @@ import { computed, inject, ref, watch } from "vue";
 import { Plus, Trash2, X } from "@lucide/vue";
 import { applyLedgerVatDefault } from "../ledgerVatDefault.mjs";
 import { nextPurchaseBookCode } from "../purchaseBookCode.mjs";
+import { isInFiscalYear } from "../fiscalYear.mjs";
 import InvoiceSettlements from "./InvoiceSettlements.vue";
 
 const props = defineProps({ open: Boolean, invoice: { type: Object, default: null } });
@@ -57,12 +58,13 @@ watch(() => props.open, async (open) => {
     `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   const due = new Date(today);
   due.setDate(due.getDate() + 14);
+  const dateInFiscalYear = isInFiscalYear(localDate(today), accountRoleSettings.value.fiscalYear);
   form.value = {
     number: "",
     bookCode: "",
     supplierId: "",
-    date: localDate(today),
-    dueDate: localDate(due),
+    date: dateInFiscalYear ? localDate(today) : "",
+    dueDate: dateInFiscalYear ? localDate(due) : "",
     lines: [newLine()],
   };
   error.value = "";

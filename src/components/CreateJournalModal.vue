@@ -1,5 +1,5 @@
 <script setup>
-import { inject } from "vue";
+import { computed, inject } from "vue";
 import { BookOpen, Check, Plus, X } from "@lucide/vue";
 
 const {
@@ -16,6 +16,7 @@ const {
   journalFormError,
   onQuickAccountChange,
   ledgerAccounts,
+  accountTotals,
   externalsForAccount,
   money,
   draftDebits,
@@ -27,6 +28,18 @@ const {
   addJournalLine,
   journalSaving,
 } = inject("bookkeeping");
+
+const accountBalances = computed(
+  () =>
+    new Map(
+      accountTotals.value.map((account) => [
+        String(account.id),
+        account.balance,
+      ]),
+    ),
+);
+const accountBalance = (account) =>
+  money(accountBalances.value.get(String(account.id)));
 </script>
 
 <template>
@@ -163,7 +176,7 @@ const {
           </p>
           <template v-if="journalMode === 'single'">
             <div
-              class="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1.15fr)_minmax(0,1.15fr)_minmax(0,1.3fr)_minmax(0,0.8fr)_minmax(0,0.5fr)]">
+              class="grid grid-cols-[minmax(0,1.15fr)_minmax(0,1.15fr)_minmax(0,0.5fr)_minmax(0,0.5fr)_minmax(0,0.5fr)] gap-2">
               <label class="form-label min-w-0"
                 >Debet
                 <select
@@ -175,7 +188,7 @@ const {
                     v-for="account in ledgerAccounts"
                     :key="account.code"
                     :value="account.code">
-                    {{ account.code }} — {{ account.name }}
+                      {{ account.code }} — {{ account.name }} ({{ accountBalance(account) }})
                   </option>
                 </select>
               </label>
@@ -190,11 +203,11 @@ const {
                     v-for="account in ledgerAccounts"
                     :key="account.code"
                     :value="account.code">
-                    {{ account.code }} — {{ account.name }}
+                      {{ account.code }} — {{ account.name }} ({{ accountBalance(account) }})
                   </option>
                 </select>
               </label>
-              <label class="form-label min-w-0"
+              <label class="form-label min-w-20"
                 >Bedrag<input
                   v-model="journalForm.amount"
                   required
@@ -323,7 +336,7 @@ const {
                           v-for="account in ledgerAccounts"
                           :key="account.code"
                           :value="account.code">
-                          {{ account.code }} — {{ account.name }}
+                          {{ account.code }} — {{ account.name }} ({{ accountBalance(account) }})
                         </option>
                       </select>
                     </td>

@@ -26,7 +26,9 @@ const {
   query,
   showInvoiceModal,
   invoices,
+  yearInvoices,
   purchaseInvoices,
+  yearPurchaseInvoices,
   purchaseInvoicesLoadError,
   removePurchaseInvoice,
   money,
@@ -136,7 +138,7 @@ const activeQuery = computed({
 });
 const filteredPurchaseInvoices = computed(() => {
   const search = purchaseQuery.value.trim().toLocaleLowerCase("nl-NL");
-  return purchaseInvoices.value.filter((invoice) =>
+  return yearPurchaseInvoices.value.filter((invoice) =>
     [invoice.factuurnummer, invoice.leverancier_naam]
       .join(" ")
       .toLocaleLowerCase("nl-NL")
@@ -247,7 +249,7 @@ const openInvoiceCount = computed(
         <div
           class="border-(--color-border) flex shrink-0 items-center gap-2 border-b px-5 py-3">
           <h2 class="text-(--color-primary) text-base font-semibold">
-            Alle facturen
+            Facturen van dit boekjaar
           </h2>
           <span
             class="bg-(--color-input-bg) rounded-full px-2 py-0.5 text-xs text-slate-600">
@@ -353,7 +355,7 @@ const openInvoiceCount = computed(
         <div
           class="border-(--color-border) flex shrink-0 items-center justify-between border-t px-5 py-3 text-xs text-slate-600">
           <span>
-            {{ filteredInvoices.length }} van {{ invoices.length }} facturen
+            {{ filteredInvoices.length }} van {{ yearInvoices.length }} facturen
           </span>
           <div class="flex items-center gap-2">
             <button
@@ -378,11 +380,11 @@ const openInvoiceCount = computed(
       <FooterInfo
         footer-title="Factuuroverzicht"
         :footer-text-items="[
-          `Totaal openstaand ${money(openAmount)}`,
+          `Actueel openstaand (alle jaren) ${money(openAmount)}`,
           `Betaald deze maand ${money(paidTotal)}`,
           `Open facturen ${openInvoiceCount}`,
         ]"
-        :footer-right-text="`Totaal: ${invoices.length}`" />
+        :footer-right-text="`Totaal: ${yearInvoices.length}`" />
     </template>
     <template v-else>
       <section

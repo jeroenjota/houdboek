@@ -12,6 +12,9 @@ const {
   openCreateLedgerAccountModal,
   removeLedgerAccount,
   accountTotals,
+  openingBalancesAvailable,
+  accountRoleSettings,
+  activateOpeningBalances,
   money,
   navigateToJournalRow,
 } = inject("bookkeeping");
@@ -127,7 +130,7 @@ const balancesByAccountId = computed(
 );
 
 function balanceForAccount(id) {
-  return balancesByAccountId.value.get(id) ?? 0;
+  return balancesByAccountId.value.get(id);
 }
 
 function sortBy(column) {
@@ -191,6 +194,25 @@ async function deleteAccount(account) {
     saving.value = false;
   }
 }
+
+async function validateOpeningBalances() {
+  if (
+    !window.confirm(
+      `Beginstanden van ${accountRoleSettings.value.fiscalYear} controleren en beschikbaar maken? De debet- en creditsaldi moeten in evenwicht zijn.`,
+    )
+  ) {
+    return;
+  }
+  saving.value = true;
+  formError.value = "";
+  try {
+    await activateOpeningBalances();
+  } catch (error) {
+    formError.value = error.message;
+  } finally {
+    saving.value = false;
+  }
+}
 </script>
 
 <template>
@@ -200,11 +222,20 @@ async function deleteAccount(account) {
       <h1 class="text-2xl font-semibold tracking-[-1.1px]">
         Grootboekrekeningen
       </h1>
-      <button
-        class="primary-button text-(--color-surface) border-(--color-border) flex h-10 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
-        @click="openCreateLedgerAccountModal()">
-        <Plus :size="16" /> Nieuwe rekening
-      </button>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          v-if="!openingBalancesAvailable"
+          class="button h-10 rounded-lg border px-4 text-xs font-semibold disabled:opacity-60"
+          :disabled="saving"
+          @click="validateOpeningBalances">
+          Beginstanden controleren en activeren
+        </button>
+        <button
+          class="primary-button text-(--color-surface) border-(--color-border) flex h-10 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
+          @click="openCreateLedgerAccountModal()">
+          <Plus :size="16" /> Nieuwe rekening
+        </button>
+      </div>
       <div class="flex flex-row items-center gap-2">
         <label
           class="border-(--color-border) bg-(--color-input-bg) flex h-9 items-center gap-2 rounded-lg border px-2.5">
@@ -237,6 +268,12 @@ async function deleteAccount(account) {
         </select>
       </div>
     </header>
+    <p
+      v-if="formError"
+      role="alert"
+      class="mb-2 rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs text-[#a46e48]">
+      {{ formError }}
+    </p>
 
     <section
       class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
@@ -359,7 +396,7 @@ async function deleteAccount(account) {
               <td>{{ account.group }}</td>
               <td>{{ account.normalSide === "debit" ? "Debet" : "Credit" }}</td>
               <td><span class="flex justify-center">{{ account.externalRequired ? "X" : "" }}</span></td>
-              <td>{{ money(account.beginningBalance) }}</td>
+              <td>{{ openingBalancesAvailable ? money(account.beginningBalance) : "—" }}</td>
               <td class="text-right">
                 {{ money(balanceForAccount(account.id)) }}
               </td>
@@ -396,7 +433,7 @@ async function deleteAccount(account) {
     </section>
     <FooterInfo
       footer-title="Openingsbalans"
-      :footer-text-items="[
+      :footer-text-items="openingBalancesAvailable ? [
         `Debet ${money(openingBalanceTotals.debit)}`,
         `Credit ${money(openingBalanceTotals.credit)}`,
         `Verschil ${money(Math.abs(openingBalanceTotals.difference))}`,
@@ -405,15 +442,17 @@ async function deleteAccount(account) {
           : openingBalanceTotals.difference < 0
             ? 'credit'
             : '',
-      ]"
+      ] : ['Beginstanden zijn nog niet geïnitialiseerd']"
       :footer-right-text="
-        (openingBalanceBalanced
+        (!openingBalancesAvailable
+          ? 'Saldo niet beschikbaar'
+          : openingBalanceBalanced
           ? 'Beginbalans is in evenwicht'
           : 'Beginbalans is niet in evenwicht')
         + ' · ' + ledgerAccounts.length + ' grootboekrekeningen'
       "
       :footer-right-class="
-        openingBalanceBalanced
+        openingBalancesAvailable && openingBalanceBalanced
           ? 'bg-(--color-secondary) text-(--color-surface)'
           : 'bg-[#fbf1e9] text-red-400'
       " />
