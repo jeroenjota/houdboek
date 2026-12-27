@@ -18,7 +18,15 @@ test("maakt een leesbare PDF met factuurgegevens en WebP-logo", async (t) => {
     invoice,
     customer: { naam: "Voorbeeld Klant", adres1: "Voorbeeldstraat 1", postcode: "1234 AB", plaats: "Amsterdam", land_code: "NL" },
     company: { bedrijfsnaam: "Voorbeeldbedrijf", iban: "NL00BANK0123456789", bedrijfslogo: `data:image/webp;base64,${image.toString("base64")}` },
+    createdAt: new Date("2026-03-01T10:00:00.000Z"),
   });
+  const secondPdf = await createInvoicePdf({
+    invoice,
+    customer: { naam: "Voorbeeld Klant", adres1: "Voorbeeldstraat 1", postcode: "1234 AB", plaats: "Amsterdam", land_code: "NL" },
+    company: { bedrijfsnaam: "Voorbeeldbedrijf", iban: "NL00BANK0123456789", bedrijfslogo: `data:image/webp;base64,${image.toString("base64")}` },
+    createdAt: new Date("2026-03-01T10:00:00.000Z"),
+  });
+  assert.deepEqual(pdf, secondPdf);
   assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
   const text = spawnSync("pdftotext", ["-layout", "-", "-"], { input: pdf, encoding: "utf8" });
   if (text.error?.code === "ENOENT") return t.skip("pdftotext is niet beschikbaar");

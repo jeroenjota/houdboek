@@ -55,6 +55,14 @@ Gebruik geen wildcard. Voor de PDF zijn de DejaVu Sans-lettertypen onder
 Een concept wordt pas openstaand nadat de SMTP-server de e-mail accepteert;
 acceptatie garandeert geen aflevering. Bij een onbekende verzenduitkomst:
 controleer eerst de ontvanger of mailbox voordat je opnieuw verzendt.
+De browser start vóór iedere verzendpoging een download van dezelfde
+factuur-PDF die wordt meegestuurd. Sta downloads toe en controleer of het
+bestand daadwerkelijk is opgeslagen; de browser kan een download blokkeren
+of de gebruiker kan deze annuleren. Als de factuurgegevens tussentijds
+veranderen, wordt verzending afgebroken en is een nieuwe download nodig.
+Per e-mail kunnen maximaal 100 extra bestanden van samen 25 MB worden
+toegevoegd, naast de factuur-PDF. De SMTP-provider kan een lagere limiet
+hanteren, mede door de codering van bijlagen.
 Gereconstrueerde facturen zijn uitsluitend na expliciete bevestiging te
 verzenden en de PDF vermeldt dat het niet de originele factuur is.
 Interne platformboekingen kunnen niet worden verzonden.

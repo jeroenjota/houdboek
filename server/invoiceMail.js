@@ -11,6 +11,11 @@ export class MailDeliveryError extends Error {
 
 export class MailAttachmentError extends Error {}
 
+export function invoicePdfFilename(invoiceNumber) {
+  const filename = String(invoiceNumber).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100);
+  return `factuur-${filename}.pdf`;
+}
+
 export function parseMailAttachments(files) {
   if (!Array.isArray(files) || files.length > maxEmailAttachments) {
     throw new MailAttachmentError(`Selecteer maximaal ${maxEmailAttachments} extra bijlagen.`);
@@ -76,7 +81,6 @@ export function smtpSettings(env = process.env) {
 export async function sendInvoiceMail({ recipient, subject, text, pdf, invoiceNumber, attachments = [] }, createTransport = nodemailer.createTransport, env = process.env) {
   const settings = smtpSettings(env);
   const transport = createTransport(settings.transport);
-  const filename = String(invoiceNumber).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100);
   try {
     const result = await transport.sendMail({
       from: settings.from,
@@ -84,7 +88,7 @@ export async function sendInvoiceMail({ recipient, subject, text, pdf, invoiceNu
       subject,
       text,
       attachments: [
-        { filename: `factuur-${filename}.pdf`, content: pdf, contentType: "application/pdf" },
+        { filename: invoicePdfFilename(invoiceNumber), content: pdf, contentType: "application/pdf" },
         ...attachments,
       ],
     });

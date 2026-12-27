@@ -10,7 +10,7 @@ import { calculateFiscalYearClosing, FiscalYearClosingError } from "./fiscalYear
 import { eligibleInvoiceAccounts, eligibleSalesAccounts } from "../src/salesAccounts.mjs";
 import { matchesInvoicePosting } from "../src/invoiceAmounts.mjs";
 import { createInvoicePdf } from "./invoicePdf.js";
-import { allowedMailOrigin, MailAttachmentError, MailConfigurationError, MailDeliveryError, parseMailAttachments, sendInvoiceMail, validRecipient } from "./invoiceMail.js";
+import { allowedMailOrigin, invoicePdfFilename, MailAttachmentError, MailConfigurationError, MailDeliveryError, parseMailAttachments, sendInvoiceMail, validRecipient } from "./invoiceMail.js";
 
 const app = express();
 app.use(cors());
@@ -4284,68 +4284,68 @@ class InvoiceMailRequestError extends Error {
 }
 
 async function invoiceMailPdf(connection, id, confirmed, createdAt) {
-    const [[invoice]] = await connection.query(
-      `SELECT f.id, f.factuurnummer, f.klant_id, f.factuurdatum, f.vervaldatum,
+  const [[invoice]] = await connection.query(
+    `SELECT f.id, f.factuurnummer, f.klant_id, f.factuurdatum, f.vervaldatum,
               f.status, f.betaaldatum, f.totaal, f.gereconstrueerd,
               e.naam, e.adres1, e.adres2, e.postcode, e.plaats, e.land_code
        FROM facturen f JOIN externen e ON e.id = f.klant_id
        WHERE f.id = ? FOR UPDATE`,
-      [id],
-    );
-    if (!invoice) throw new InvoiceMailRequestError(404, "Factuur niet gevonden.");
-    if (await isPlatformTourBookingInvoice(connection, id)) {
-      throw new InvoiceMailRequestError(409, "Een interne platformboeking kan niet worden verzonden.");
-    }
-    if (invoice.status === "paid") {
-      throw new InvoiceMailRequestError(409, "Een betaalde factuur kan hier niet worden verzonden.");
-    }
-    if (invoice.gereconstrueerd && confirmed !== true) {
-      throw new InvoiceMailRequestError(400, "Bevestig dat je een gereconstrueerd overzicht wilt verzenden.");
-    }
-    const [[company]] = await connection.query(
-      `SELECT bedrijfsnaam, iban, kvk_nummer, btw_nummer, telefoon, emailadres,
+    [id],
+  );
+  if (!invoice) throw new InvoiceMailRequestError(404, "Factuur niet gevonden.");
+  if (await isPlatformTourBookingInvoice(connection, id)) {
+    throw new InvoiceMailRequestError(409, "Een interne platformboeking kan niet worden verzonden.");
+  }
+  if (invoice.status === "paid") {
+    throw new InvoiceMailRequestError(409, "Een betaalde factuur kan hier niet worden verzonden.");
+  }
+  if (invoice.gereconstrueerd && confirmed !== true) {
+    throw new InvoiceMailRequestError(400, "Bevestig dat je een gereconstrueerd overzicht wilt verzenden.");
+  }
+  const [[company]] = await connection.query(
+    `SELECT bedrijfsnaam, iban, kvk_nummer, btw_nummer, telefoon, emailadres,
               straat, huisnummer, postcode, plaats, land, bedrijfslogo
        FROM bedrijfsgegevens WHERE id = 1`,
-    );
-    if (!company?.bedrijfsnaam?.trim()) {
-      throw new InvoiceMailRequestError(400, "Vul eerst de bedrijfsnaam in bij Instellingen.");
-    }
-    const [rows] = await connection.query(
-      `SELECT omschrijving, aantal, eenheid, stukprijs, netto_bedrag, btw_percentage,
+  );
+  if (!company?.bedrijfsnaam?.trim()) {
+    throw new InvoiceMailRequestError(400, "Vul eerst de bedrijfsnaam in bij Instellingen.");
+  }
+  const [rows] = await connection.query(
+    `SELECT omschrijving, aantal, eenheid, stukprijs, netto_bedrag, btw_percentage,
               btw_bedrag, vermeld_bedrag
        FROM factuurregels WHERE factuur_id = ? ORDER BY regelnummer`,
-      [id],
-    );
-    if (!rows.length) throw new InvoiceMailRequestError(409, "De factuur bevat geen factuurregels.");
-    const pdfInvoice = {
-      number: invoice.factuurnummer,
-      dateIso: String(invoice.factuurdatum).slice(0, 10),
-      dueIso: invoice.vervaldatum ? String(invoice.vervaldatum).slice(0, 10) : null,
-      isReconstructed: Boolean(invoice.gereconstrueerd),
-      statusCode: invoice.status,
-      paymentDate: invoice.betaaldatum ? String(invoice.betaaldatum).slice(0, 10) : null,
-      amount: invoice.totaal,
-      lines: rows.map((line) => ({
-        description: line.omschrijving,
-        quantity: line.aantal,
-        unit: line.eenheid,
-        unitPrice: line.stukprijs,
-        netAmount: line.netto_bedrag,
-        vatRate: line.btw_percentage,
-        vatAmount: line.btw_bedrag,
-        total: line.vermeld_bedrag ??
-          (line.netto_bedrag != null && line.btw_bedrag != null
-            ? Number(line.netto_bedrag) + Number(line.btw_bedrag) : null),
-      })),
-    };
-    let pdf;
-    try {
-      pdf = await createInvoicePdf({ invoice: pdfInvoice, customer: invoice, company, createdAt });
-    } catch (error) {
-      console.error("Factuur-PDF maken mislukt:", error.message);
-      throw new InvoiceMailRequestError(422, "De factuur-PDF kon niet worden gemaakt. Controleer het bedrijfslogo en de factuurgegevens.");
-    }
-    return { pdf, invoice };
+    [id],
+  );
+  if (!rows.length) throw new InvoiceMailRequestError(409, "De factuur bevat geen factuurregels.");
+  const pdfInvoice = {
+    number: invoice.factuurnummer,
+    dateIso: String(invoice.factuurdatum).slice(0, 10),
+    dueIso: invoice.vervaldatum ? String(invoice.vervaldatum).slice(0, 10) : null,
+    isReconstructed: Boolean(invoice.gereconstrueerd),
+    statusCode: invoice.status,
+    paymentDate: invoice.betaaldatum ? String(invoice.betaaldatum).slice(0, 10) : null,
+    amount: invoice.totaal,
+    lines: rows.map((line) => ({
+      description: line.omschrijving,
+      quantity: line.aantal,
+      unit: line.eenheid,
+      unitPrice: line.stukprijs,
+      netAmount: line.netto_bedrag,
+      vatRate: line.btw_percentage,
+      vatAmount: line.btw_bedrag,
+      total: line.vermeld_bedrag ??
+        (line.netto_bedrag != null && line.btw_bedrag != null
+          ? Number(line.netto_bedrag) + Number(line.btw_bedrag) : null),
+    })),
+  };
+  let pdf;
+  try {
+    pdf = await createInvoicePdf({ invoice: pdfInvoice, customer: invoice, company, createdAt });
+  } catch (error) {
+    console.error("Factuur-PDF maken mislukt:", error.message);
+    throw new InvoiceMailRequestError(422, "De factuur-PDF kon niet worden gemaakt. Controleer het bedrijfslogo en de factuurgegevens.");
+  }
+  return { pdf, invoice };
 }
 
 app.post("/api/facturen/:id/mail-pdf", asyncRoute(async (req, res) => {
@@ -4358,11 +4358,12 @@ app.post("/api/facturen/:id/mail-pdf", asyncRoute(async (req, res) => {
   }
   const connection = await pool.getConnection();
   let transaction = false;
+  let destroyed = false;
   try {
     await connection.beginTransaction();
     transaction = true;
     const createdAt = new Date();
-    const { pdf } = await invoiceMailPdf(connection, id, req.body?.bevestig_reconstructie, createdAt);
+    const { pdf, invoice } = await invoiceMailPdf(connection, id, req.body?.bevestig_reconstructie, createdAt);
     await connection.commit();
     transaction = false;
     res.set({
@@ -4370,13 +4371,22 @@ app.post("/api/facturen/:id/mail-pdf", asyncRoute(async (req, res) => {
       "Content-Type": "application/pdf",
       "X-Factuur-Pdf-Hash": createHash("sha256").update(pdf).digest("hex"),
       "X-Factuur-Pdf-Datum": createdAt.toISOString(),
+      "X-Factuur-Pdf-Naam": invoicePdfFilename(invoice.factuurnummer),
     }).send(pdf);
   } catch (error) {
-    if (transaction) await connection.rollback();
+    if (transaction) {
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        console.error("Terugdraaien na voorbereiden factuurmail mislukt:", rollbackError.code || rollbackError.message);
+        connection.destroy();
+        destroyed = true;
+      }
+    }
     if (error instanceof InvoiceMailRequestError) return res.status(error.status).json({ fout: error.message });
     throw error;
   } finally {
-    connection.release();
+    if (!destroyed) connection.release();
   }
 }));
 

@@ -21,12 +21,12 @@ test("controleert SMTP-instellingen, ontvangers en toegestane website-origins", 
   assert.equal(allowedMailOrigin("https://eigen.example", { MAIL_ALLOWED_ORIGINS: "https://eigen.example" }), true);
 });
 
-test("verzendt één PDF en onderscheidt weigering van een onzekere uitkomst", async () => {
+test("verzendt de PDF en extra bijlagen en onderscheidt weigering van een onzekere uitkomst", async () => {
   const { sendInvoiceMail } = await mail;
   const pdf = Buffer.from("%PDF-test");
   const message = {
     recipient: "klant@example.test", subject: "Factuur", text: "Uw factuur",
-    pdf, invoiceNumber: "26/123",
+    pdf, invoiceNumber: "26/123", attachments: [{ filename: "extra.txt", content: Buffer.from("extra") }],
   };
   let actual;
   let closed = false;
@@ -39,10 +39,31 @@ test("verzendt één PDF en onderscheidt weigering van een onzekere uitkomst", a
   assert.equal(actual.value.to, message.recipient);
   assert.equal(actual.value.attachments[0].filename, "factuur-26_123.pdf");
   assert.equal(actual.value.attachments[0].content, pdf);
+  assert.deepEqual(actual.value.attachments[1], message.attachments[0]);
 
   const reject = (error) => () => ({
     sendMail: async () => { throw error; },
     close: () => {},
+  });
+
+  test("controleert bestandsnamen, base64 en de totale grootte van extra bijlagen", async () => {
+    const { parseMailAttachments } = await mail;
+    assert.deepEqual(parseMailAttachments([
+      { naam: "eerste.txt", inhoud: "aGk=" },
+      { naam: "leeg.txt", inhoud: "" },
+    ]), [
+      { filename: "eerste.txt", content: Buffer.from("hi") },
+      { filename: "leeg.txt", content: Buffer.alloc(0) },
+    ]);
+    assert.throws(() => parseMailAttachments([{ naam: "../test.txt", inhoud: "YQ==" }]), /ongeldige/);
+    assert.throws(() => parseMailAttachments([{ naam: "test.txt", inhoud: "a===" }]), /ongeldige/);
+    assert.throws(() => parseMailAttachments(Array.from({ length: 101 }, () => ({}))), /maximaal 100/);
+    const exactly = Buffer.alloc(25_000_000).toString("base64");
+    assert.equal(parseMailAttachments([{ naam: "groot.bin", inhoud: exactly }])[0].content.length, 25_000_000);
+    assert.throws(() => parseMailAttachments([
+      { naam: "groot.bin", inhoud: exactly },
+      { naam: "teveel.bin", inhoud: "YQ==" },
+    ]), /maximaal 25 MB/);
   });
   await assert.rejects(sendInvoiceMail(message, reject({ code: "EAUTH", responseCode: 535 }), config),
     (error) => error.uncertain === false && /geweigerd/.test(error.message));

@@ -9,6 +9,8 @@ const {
   emailRecipient,
   emailSubject,
   emailMessage,
+  emailAttachments,
+  addEmailAttachments,
   emailReconstructionConfirmed,
   emailError,
   emailOutcomeUnknown,
@@ -70,7 +72,20 @@ const {
             :disabled="emailSending || emailOutcomeUnknown"
             class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"></textarea>
         </label>
-        <p class="text-xs">De factuur wordt als PDF-bijlage verzonden. Een concept wordt na acceptatie door de SMTP-server openstaand.</p>
+        <label class="form-label">Extra bijlagen
+          <input type="file" multiple :disabled="emailSending || emailOutcomeUnknown"
+            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
+            @change="addEmailAttachments" />
+        </label>
+        <ul v-if="emailAttachments.length" class="space-y-1 text-xs">
+          <li v-for="(file, index) in emailAttachments" :key="index" class="flex items-center justify-between gap-2">
+            <span class="break-all">{{ file.name }} ({{ (file.size / 1_000_000).toLocaleString("nl-NL", { maximumFractionDigits: 2 }) }} MB)</span>
+            <button type="button" class="shrink-0 underline" :disabled="emailSending || emailOutcomeUnknown"
+              :aria-label="`Bijlage ${file.name} verwijderen`" @click="emailAttachments.splice(index, 1)">Verwijderen</button>
+          </li>
+        </ul>
+        <p class="text-xs">Extra bijlagen: maximaal 100 bestanden en samen 25 MB. De SMTP-provider kan een lagere limiet hanteren.</p>
+        <p class="text-xs">De browser downloadt de factuur-PDF vóór de verzending. Controleer of de download is toegestaan en bewaar het bestand. Een concept wordt na acceptatie door de SMTP-server openstaand.</p>
         <label v-if="emailInvoice.isReconstructed" class="flex items-start gap-2 text-xs">
           <input v-model="emailReconstructionConfirmed" type="checkbox" required :disabled="emailSending || emailOutcomeUnknown" />
           Ik begrijp dat dit een gereconstrueerd overzicht is en geen originele factuur.

@@ -974,15 +974,18 @@ async function sendInvoice() {
     }
     const pdfHash = pdfResponse.headers.get("X-Factuur-Pdf-Hash");
     const pdfDatum = pdfResponse.headers.get("X-Factuur-Pdf-Datum");
+    const pdfNaam = pdfResponse.headers.get("X-Factuur-Pdf-Naam");
     const pdf = await pdfResponse.blob();
-    if (!pdfHash || !pdfDatum || !pdf.size || pdf.type !== "application/pdf") {
+    if (!pdfHash || !pdfDatum || !pdfNaam || !pdf.size || pdf.type !== "application/pdf") {
       throw new Error("De ontvangen factuur-PDF is ongeldig. De e-mail is niet verzonden.");
     }
     const url = URL.createObjectURL(pdf);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `factuur-${String(invoice.number).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100)}.pdf`;
+    link.download = pdfNaam;
+    document.body.append(link);
     link.click();
+    link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     verzendingGestart = true;
     const result = await apiRequest(`/facturen/${invoice.id}/verzenden`, {
