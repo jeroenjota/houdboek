@@ -39,7 +39,7 @@ import { bankAccountForIban } from "./bankTotals.mjs";
 import { applyLedgerVatDefault } from "./ledgerVatDefault.mjs";
 import { createVatQuarterClosingJournal } from "./overviewData.mjs";
 import { isInFiscalYear } from "./fiscalYear.mjs";
-import { eligibleSalesAccounts } from "./salesAccounts.mjs";
+import { eligibleInvoiceAccounts, eligibleSalesAccounts } from "./salesAccounts.mjs";
 
 const route = useRoute();
 const router = useRouter();
@@ -249,6 +249,13 @@ const vatAccount = computed(() =>
       !account.externalRequired,
   ),
 );
+const invoiceAccounts = computed(() =>
+  eligibleInvoiceAccounts(
+    ledgerAccounts,
+    customerLedgerAccount.value?.id,
+    vatAccount.value?.id,
+  ),
+);
 const externen = ref([]);
 const externeBeginstanden = ref([]);
 const ledgerEntries = ref([]);
@@ -339,7 +346,9 @@ function createInvoicePosting(invoice) {
       credit: Math.max(Number(line.netAmount || 0), 0),
       vatRate: Number(line.vatRate || 0),
       vatAmount: Number(line.vatAmount || 0),
-      externalId: "",
+      externalId: accountForCode(line.account)?.externalRequired
+        ? invoice.customerId
+        : "",
       description: line.description,
     })),
   ];
@@ -839,7 +848,7 @@ function selectInvoiceProduct(line) {
 function selectInvoiceAccount(line) {
   applyLedgerVatDefault(
     line,
-    salesAccounts.value.find((account) => account.code === line.account),
+    invoiceAccounts.value.find((account) => account.code === line.account),
   );
 }
 
@@ -919,7 +928,7 @@ function markPaid(invoice) {
 }
 
 function addInvoiceLine() {
-  const account = salesAccounts.value[0];
+  const account = salesAccounts.value[0] ?? invoiceAccounts.value[0];
   invoiceForm.value.lines.push({
     description: "",
     account: account?.code ?? "",
@@ -1029,6 +1038,7 @@ function resetInvoiceForm() {
     ? today
     : "";
   invoiceFormError.value = "";
+  const account = salesAccounts.value[0] ?? invoiceAccounts.value[0];
   invoiceForm.value = {
     number: "",
     bookCode: "",
@@ -1038,12 +1048,12 @@ function resetInvoiceForm() {
     lines: [
       {
         description: "",
-        account: salesAccounts.value[0]?.code ?? "",
+        account: account?.code ?? "",
         productId: "",
         quantity: "1",
         unit: "",
         amount: "",
-        vatRate: String(salesAccounts.value[0]?.defaultVatRate ?? 21),
+        vatRate: String(account?.defaultVatRate ?? 21),
       },
     ],
   };
@@ -1116,7 +1126,7 @@ async function addInvoice() {
     invoiceLinesWithTax.value.some(
       (line) =>
         !line.description.trim() ||
-        !line.account ||
+        !invoiceAccounts.value.some((account) => account.code === line.account) ||
         !["0", "9", "21"].includes(String(line.vatRate)) ||
         !Number.isFinite(Number(line.quantity)) ||
         Number(line.quantity) <= 0 ||
@@ -1241,7 +1251,9 @@ async function addInvoice() {
       credit: Math.max(line.netAmount, 0),
       vatRate: line.vatRate,
       vatAmount: line.vatAmount,
-      externalId: "",
+      externalId: invoiceAccounts.value.find((account) => account.code === line.account)?.externalRequired
+        ? customer.id
+        : "",
       description: line.description,
     })),
     ...vatLines,
@@ -3458,6 +3470,7 @@ provide("bookkeeping", {
   updateLedgerAccount,
   removeLedgerAccount,
   salesAccounts,
+  invoiceAccounts,
   products,
   productsLoadError,
   openProductModal,
@@ -3675,7 +3688,7 @@ provide("bookkeeping", {
     <button
       v-if="transactionsReturnTarget"
       type="button"
-      class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) hover:bg-(--color-hover) fixed right-5 top-20 z-[60] flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium shadow-md"
+      class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) hover:bg-(--color-hover) fixed right-5 top-20 z-60 flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium shadow-md"
       @click="returnToTransactions(transactionsReturnTarget.destination)">
       <ArrowLeft :size="14" />
       Terug naar transacties

@@ -24,9 +24,103 @@ deploys met `/home/jeroen/apps/houdboek/.deploy-lock`. Blijft die map na een
 onderbreking staan, controleer dan eerst dat er geen deploy actief is en
 verwijder daarna de lege map handmatig.
 
+Voer het script uit in een terminal: sudo op de Pi kan daar om je wachtwoord
+vragen. Een grafische omgeving of askpass-programma op de Pi is niet nodig.
+
 Het script voert geen databasemigraties uit en maakt geen back-up.
 Controleer migraties en maak eerst een herstelbare back-up als de database
 voor een nieuwe versie moet worden aangepast.
+
+Bij het overzetten van development naar productie: stop alle schrijvers,
+synchroniseer eerst de database met het onderstaande script en rol daarna
+de bijbehorende API en webapp uit. Gebruik de app niet tussen deze stappen.
+
+## Database synchroniseren
+
+**Let op:** de volledige doeldatabase wordt vervangen, inclusief schema en
+gegevens. Wijzigingen die alleen op het doel staan gaan verloren. Controleer
+vooraf de richting, de migraties en of de appversie met de gekopieerde
+database werkt. Synchroniseer nooit terwijl iemand gegevens wijzigt.
+
+Stop de ontwikkel-API en alle andere databaseclients die op development of
+productie schrijven. Het script stopt de productie-API tijdelijk en start
+die na afloop weer als deze eerst actief was. Het kan andere schrijvers niet
+stoppen. Vanuit de projectmap:
+
+```sh
+bash scripts/sync-piserver-database.sh naar-productie
+# of:
+bash scripts/sync-piserver-database.sh naar-development
+```
+
+Bevestig de aangegeven richting door de gevraagde tekst letterlijk in te
+typen. Voer het script uit in een terminal: sudo op de Pi kan daar om je
+wachtwoord vragen, mogelijk meerdere keren. Een grafische omgeving of
+askpass-programma op de Pi is niet nodig. Het script gebruikt lokaal `.env`
+en op de Pi `/etc/houdboek/api.env`;
+eventuele omgevingsvariabelen voor de databaseverbinding worden hierbij niet
+gebruikt. Beide databases moeten lokaal op hun eigen machine draaien.
+Development gebruikt de draaiende Docker-container `mariadb`; diens poort
+3306 moet op de in `.env` ingestelde lokale `DB_HOST` en `DB_PORT` zijn
+gepubliceerd. `DB_SOCKET` wordt voor development niet ondersteund. Gebruik
+voor een anders genoemde container bijvoorbeeld:
+
+```sh
+HOUDBOEK_DB_CONTAINER=mijn-mariadb bash scripts/sync-piserver-database.sh naar-productie
+```
+
+Docker moet via een lokale Unix-socket bereikbaar zijn. In de container en op
+de Pi zijn `mariadb` en `mariadb-dump` nodig; op beide machines ook Node.js en
+de geïnstalleerde app-dependencies. De databasegebruikers hebben rechten nodig
+voor een volledige dump en voor het verwijderen en aanmaken van hun database,
+tabellen en eventuele routines, triggers en events. De synchronisatie voert
+geen migraties uit.
+
+Voor het overschrijven maakt het script een SQL-back-up **van het doel** en
+bewaart daar de drie nieuwste door dit script gemaakte back-ups:
+
+- Development: `~/.local/share/houdboek/db-backups/`
+- Productie: `/var/lib/houdboek/db-backups/` (root)
+
+De back-ups en tijdelijke export zijn **niet versleuteld**; de bestanden zijn
+alleen toegankelijk voor hun eigenaar. De overdracht loopt via SSH. Zorg zelf
+voor versleutelde externe back-ups en test het terugzetten regelmatig: lokale
+back-ups beschermen niet tegen verlies van de machine. Tijdens een overdracht
+staat tijdelijk een volledige export op beide machines.
+
+### Back-up terugzetten
+
+Stop eerst alle schrijvers. Een herstelactie vervangt de volledige database.
+Kies een exact back-upbestand; het onderstaande voorbeeld moet worden
+aangepast. Lokaal, vanuit de projectmap:
+
+```sh
+bash scripts/database-sync-helper.sh restore development "$PWD" \
+  < "$HOME/.local/share/houdboek/db-backups/BACKUPNAAM.sql"
+```
+
+Geef hierbij zo nodig ook `HOUDBOEK_DB_CONTAINER` op.
+
+Voor productie: bekijk de back-ups met
+`ssh -t jeroen@192.168.178.10 'sudo ls -l /var/lib/houdboek/db-backups'`.
+Zet de helper op de Pi, stop de API en herstel het gekozen bestand:
+
+```sh
+ssh jeroen@192.168.178.10 'umask 077; cat > "$HOME/apps/houdboek/restore-helper.sh"' \
+  < scripts/database-sync-helper.sh
+ssh -t jeroen@192.168.178.10 'sudo systemctl stop houdboek-api'
+ssh -t jeroen@192.168.178.10 "sudo bash -c 'exec bash /home/jeroen/apps/houdboek/restore-helper.sh restore production /home/jeroen/apps/houdboek < /var/lib/houdboek/db-backups/BACKUPNAAM.sql'"
+ssh jeroen@192.168.178.10 'rm "$HOME/apps/houdboek/restore-helper.sh"'
+```
+
+Controleer na herstel de database en appversie, start daarna de productie-API
+met `ssh -t jeroen@192.168.178.10 'sudo systemctl start houdboek-api'` en
+controleer de app. Bij een mislukte productie-import blijven de API en de
+deployvergrendeling uit voorzorg gestopt respectievelijk staan. Verwijder
+pas na geslaagd herstel en controle de lege vergrendeling met
+`ssh jeroen@192.168.178.10 'rmdir "$HOME/apps/houdboek/.deploy-lock"'`.
+Bij een mislukte development-import moet ook daar eerst de back-up worden
+hersteld voordat de ontwikkel-API weer start.
 
 ### Boekjaren
 
@@ -86,5 +180,5 @@ van de CA blijft op de Pi in `/etc/houdboek/tls/ca.key` en moet geheim blijven.
 Het servercertificaat is 397 dagen geldig en moet vóór afloop worden vernieuwd.
 
 De bestaande MariaDB-listener op `192.168.178.10:3306` is niet aangepast.
-Beperk die apart als andere apparaten er geen toegang toe nodig hebben. Maak
-ook een versleutelde back-up en test het terugzetten; dat is nog niet ingericht.
+Beperk die apart als andere apparaten er geen toegang toe nodig hebben. Een
+versleutelde externe back-up is nog niet ingericht.

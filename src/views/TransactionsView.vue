@@ -34,7 +34,7 @@ const {
 } = inject("bookkeeping");
 
 const sortColumn = ref("date");
-const sortDirection = ref("asc");
+const sortDirection = ref("desc");
 const selectedAccount = ref(null);
 const selectedExternal = ref(null);
 const selectedRowKey = ref("");

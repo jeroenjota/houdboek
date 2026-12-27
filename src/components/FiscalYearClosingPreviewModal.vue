@@ -4,7 +4,8 @@ import { ArrowRight, Printer, X } from "@lucide/vue";
 
 const props = defineProps({
   preview: { type: Object, required: true },
-  resultAccount: { type: Object, default: null },
+  resultAccount: { type: Object, required: true },
+  privateAccount: { type: Object, required: true },
   savingOpeningBalances: { type: Boolean, default: false },
   openingBalanceSaveError: { type: String, default: "" },
 });
@@ -16,6 +17,25 @@ const nonzeroOpeningBalances = computed(() =>
     (opening) => Number(opening.amount) !== 0,
   ),
 );
+const privateOpeningBalance = computed(() =>
+  props.preview.openingBalances.find(
+    (opening) => opening.accountId === Number(props.privateAccount?.id),
+  ),
+);
+const resultOpeningBalance = computed(() =>
+  props.preview.openingBalances.find(
+    (opening) => opening.accountId === Number(props.resultAccount.id),
+  ),
+);
+const projectedEquityBalance = computed(() => {
+  const signedCents = (opening) =>
+    Math.round(Number(opening.amount) * 100) *
+    (opening.normalSide === "debit" ? 1 : -1);
+  return {
+    amount: (signedCents(resultOpeningBalance.value) + signedCents(privateOpeningBalance.value)) / 100,
+    normalSide: "debit",
+  };
+});
 const accountNames = computed(
   () =>
     new Map(
@@ -122,21 +142,40 @@ onUnmounted(() => {
               <strong>{{ money(Number(preview.profit)) }}</strong>
               (positief is winst, negatief is verlies).
             </p>
-            <p>
-              Resultaatrekening:
-              <strong>
-                {{ resultAccount?.code ?? "—" }}
-                <template v-if="resultAccount"> — {{ resultAccount.name }}</template>
-              </strong>
-            </p>
-
             <aside class="fiscal-year-preview-notice">
-              Verreken vóór de jaarafsluiting het saldo van PRIV
-              (privé-uitgaven en stortingen) handmatig met VERM (eigen
-              vermogen). Kies VERM als rekening voor de jaarwinst of het
-              jaarverlies. Deze proefberekening neemt de resultaatverrekening
-              alleen mee in de voorgestelde beginbalans; ze maakt geen boekingen.
+              Het resultaat is verwerkt in de voorgestelde beginbalans op de
+              vermogensrekening. Het privésaldo blijft op de privérekening staan
+              en wordt niet automatisch verrekend. Het saldo na privé en resultaat
+              hieronder is uitsluitend een prognose. Deze proefberekening maakt geen boekingen.
             </aside>
+
+            <h2>Privé en resultaat</h2>
+            <table>
+              <thead>
+                <tr>
+                  <th>Omschrijving</th>
+                  <th>Rekening</th>
+                  <th>Bedrag</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Privésaldo (niet verrekend)</td>
+                  <td>{{ privateAccount.code }} — {{ privateAccount.name }}</td>
+                  <td>{{ closingBalance(privateOpeningBalance) }}</td>
+                </tr>
+                <tr>
+                  <td>Winst / verlies (verwerkt)</td>
+                  <td>{{ resultAccount.code }} — {{ resultAccount.name }}</td>
+                  <td>{{ money(Number(preview.profit)) }}</td>
+                </tr>
+                <tr>
+                  <td>Vermogen na privé en resultaat (prognose)</td>
+                  <td>{{ resultAccount.code }} — {{ resultAccount.name }}</td>
+                  <td>{{ closingBalance(projectedEquityBalance) }}</td>
+                </tr>
+              </tbody>
+            </table>
 
             <h2>Voorgestelde beginbalans {{ preview.nextYear }}</h2>
             <p class="fiscal-year-preview-muted">

@@ -119,15 +119,20 @@ const openingBalanceTotals = computed(() => {
   totals.difference = Math.round((totals.debit - totals.credit) * 100) / 100;
   return totals;
 });
-const openingBalanceBalanced = computed(
-  () => Math.abs(openingBalanceTotals.value.difference) < 0.005,
-);
 const balancesByAccountId = computed(
   () =>
     new Map(
       accountTotals.value.map((account) => [account.id, account.balance]),
     ),
 );
+const filteredBalance = computed(() => {
+  if (!openingBalancesAvailable.value) return undefined;
+  const total = filteredAccounts.value.reduce((sum, account) => {
+    const balance = balanceForAccount(account.id);
+    return sum + (Number.isFinite(balance) ? balance : 0);
+  }, 0);
+  return Math.round(total * 100) / 100;
+});
 
 function balanceForAccount(id) {
   return balancesByAccountId.value.get(id);
@@ -437,25 +442,15 @@ async function validateOpeningBalances() {
         `Debet ${money(openingBalanceTotals.debit)}`,
         `Credit ${money(openingBalanceTotals.credit)}`,
         `Verschil ${money(Math.abs(openingBalanceTotals.difference))}`,
-        openingBalanceTotals.difference > 0
-          ? 'debet'
-          : openingBalanceTotals.difference < 0
-            ? 'credit'
-            : '',
       ] : ['Beginstanden zijn nog niet geïnitialiseerd']"
       :footer-right-text="
         (!openingBalancesAvailable
-          ? 'Saldo niet beschikbaar'
-          : openingBalanceBalanced
-          ? 'Beginbalans is in evenwicht'
-          : 'Beginbalans is niet in evenwicht')
-        + ' · ' + ledgerAccounts.length + ' grootboekrekeningen'
+          ? 'Saldo gefilterde rekeningen niet beschikbaar'
+          : `Saldo gefilterde rekeningen ${money(filteredBalance)}`
+        )
+        + ' · ' + filteredAccounts.length + ' rekeningen'
       "
-      :footer-right-class="
-        openingBalancesAvailable && openingBalanceBalanced
-          ? 'bg-(--color-secondary) text-(--color-surface)'
-          : 'bg-[#fbf1e9] text-red-400'
-      " />
+    />
     <CreateLedgerAccountModal
       :open="!!editingAccount"
       :editing="editingAccount"

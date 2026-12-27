@@ -6,6 +6,25 @@ const { join } = require("node:path");
 const helper = readFile(join(__dirname, "journalOverview.js"), "utf8")
   .then((source) => import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`));
 
+test("filtert boekingen inclusief periodegrenzen en telt alleen geselecteerde bedragen", async () => {
+  const { filterJournalEntriesByPeriod, totalJournalEntries } = await helper;
+  const rows = [
+    { date: "2026-01-31", debit: 100 },
+    { date: "2026-02-01", debit: 0.1 },
+    { date: "2026-02-28T12:00:00", debit: 0.2, credit: 0.05 },
+    { date: "2026-03-01", credit: 200 },
+  ];
+  const selected = filterJournalEntriesByPeriod(rows, "2026-02-01", "2026-02-28");
+  assert.deepEqual(selected, rows.slice(1, 3));
+  assert.deepEqual(totalJournalEntries(selected), { debit: 0.3, credit: 0.05, balance: 0.25 });
+  assert.deepEqual(filterJournalEntriesByPeriod(rows, "", "2026-01-31"), rows.slice(0, 1));
+  assert.deepEqual(filterJournalEntriesByPeriod(rows, "2026-03-01", ""), rows.slice(3));
+  assert.deepEqual(filterJournalEntriesByPeriod(rows, "", ""), rows);
+  assert.deepEqual(totalJournalEntries(filterJournalEntriesByPeriod(rows, "2026-03-01", "2026-02-01")), {
+    debit: 0, credit: 0, balance: 0,
+  });
+});
+
 test("combineert debet en credit zonder de afzonderlijke regels te verliezen", async () => {
   const { groupJournalRows } = await helper;
   const rows = [

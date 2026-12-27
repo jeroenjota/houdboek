@@ -20,7 +20,7 @@ const {
   selectInvoiceAccount,
   products,
   openInvoiceProductModal,
-  salesAccounts,
+  invoiceAccounts,
   openInvoiceAccountModal,
   removeInvoiceLine,
   productsLoadError,
@@ -263,11 +263,14 @@ function addDiscountLine() {
                       class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) min-w-0 flex-1"
                       @change="selectInvoiceAccount(line)"
                       aria-label="Tegenrekening">
+                      <option v-if="line.account && !invoiceAccounts.some((account) => account.code === line.account)" :value="line.account" disabled>
+                        {{ line.account }} (niet beschikbaar)
+                      </option>
                       <option
-                        v-for="account in salesAccounts"
+                        v-for="account in invoiceAccounts"
                         :key="account.code"
                         :value="account.code">
-                        {{ account.code }}
+                        {{ account.code }} - {{ account.name }}
                       </option>
                     </select>
                     <button

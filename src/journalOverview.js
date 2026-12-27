@@ -1,3 +1,26 @@
+export function filterJournalEntriesByPeriod(entries, fromDate, toDate) {
+  return entries.filter((entry) => {
+    const date = String(entry.date ?? "").slice(0, 10);
+    return (!fromDate || date >= fromDate) && (!toDate || date <= toDate);
+  });
+}
+
+export function totalJournalEntries(entries) {
+  const cents = entries.reduce(
+    (totals, entry) => {
+      totals.debit += Math.round(Number(entry.debit || 0) * 100);
+      totals.credit += Math.round(Number(entry.credit || 0) * 100);
+      return totals;
+    },
+    { debit: 0, credit: 0 },
+  );
+  return {
+    debit: cents.debit / 100,
+    credit: cents.credit / 100,
+    balance: (cents.debit - cents.credit) / 100,
+  };
+}
+
 export function groupJournalRows(rows) {
   const groups = new Map();
   for (const row of rows) {

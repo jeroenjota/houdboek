@@ -106,7 +106,10 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
       (7,'KAS','Kas','BALANS','debit',0), (8,'TOUR','Tussenrekening tours','BALANS','debit',0),
       (9,'VSCH','Betalings en afrondingsverschillen','W&V','debit',0),
       (10,'X','Kruispost algemeen','BALANS','debit',0),
-      (11,'BTWV','Btw kwartaalafsluiting','BALANS','credit',0)`);
+      (11,'BTWV','Btw kwartaalafsluiting','BALANS','credit',0),
+      (12,'KOTO','Kosten tours','W&V','debit',0),
+      (13,'INACTIEF','Inactief','BALANS','debit',0)`);
+    await connection.query("UPDATE grootboekrekeningen SET actief = 0 WHERE id = 13");
     await connection.query("INSERT INTO externen (id,code,naam,relatietype) VALUES (1,'K','Klant','klant'),(2,'L','Leverancier','leverancier')");
     await connection.query("INSERT INTO rubrieken (nummer, Omschrijving) VALUES (4, 'Kosten')");
     if (Number(yearTable.aantal)) {
@@ -779,6 +782,39 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     assert.equal((await request("/facturen", "POST", {
       ...invoice, factuurdatum: "2027-01-01",
     })).status, 409);
+    for (const code of ["DEBI", "BTWX", "INACTIEF"]) {
+      const forbidden = {
+        ...invoice,
+        btw_rekening_id: null,
+        btw_totaal: 0,
+        totaal: 100,
+        regels: [{ ...invoice.regels[0], rekeningcode: code, btw_percentage: 0, btw_bedrag: 0 }],
+      };
+      assert.equal((await request("/facturen", "POST", forbidden)).status, 400, code);
+    }
+    const mixedAccountsInvoice = {
+      ...invoice,
+      regels: [
+        { ...invoice.regels[0], rekeningcode: "KOTO", netto_bedrag: 60, btw_bedrag: 12.6, stukprijs: 60 },
+        { ...invoice.regels[0], rekeningcode: "TOUR", netto_bedrag: 30, btw_bedrag: 6.3, stukprijs: 30 },
+        { ...invoice.regels[0], rekeningcode: "CRED", netto_bedrag: 10, btw_bedrag: 2.1, stukprijs: 10 },
+      ],
+    };
+    const mixedAccounts = await request("/facturen", "POST", mixedAccountsInvoice);
+    assert.equal(mixedAccounts.status, 201);
+    const [mixedLines] = await connection.query(
+      `SELECT gr.rekeningcode, jr.debet_bedrag, jr.credit_bedrag, jr.externe_id
+       FROM journaalregels jr JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+       WHERE jr.journaalpost_id = ? ORDER BY jr.regelnummer`,
+      [mixedAccounts.body.journaalpost_id],
+    );
+    assert.deepEqual(mixedLines.map((line) => [
+      line.rekeningcode, Number(line.debet_bedrag), Number(line.credit_bedrag), line.externe_id,
+    ]), [
+      ["DEBI", 121, 0, 1], ["KOTO", 0, 60, null], ["TOUR", 0, 30, null],
+      ["CRED", 0, 10, 1], ["BTWX", 0, 21, null],
+    ]);
+    assert.equal((await request(`/facturen/${mixedAccounts.body.id}`, "DELETE")).status, 204);
     const createdInvoice = await request("/facturen", "POST", invoice);
     assert.equal(createdInvoice.status, 201);
     const [[createdInvoicePosting]] = await connection.query(

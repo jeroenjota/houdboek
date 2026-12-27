@@ -14,6 +14,7 @@ const {
   splitJournalDraft,
   journalMode,
   journalFormError,
+  ledgerEntries,
   onQuickAccountChange,
   ledgerAccounts,
   accountTotals,
@@ -40,6 +41,44 @@ const accountBalances = computed(
 );
 const accountBalance = (account) =>
   money(accountBalances.value.get(String(account.id)));
+
+function runningBalance(accountCode, lineIndex) {
+  const account = accountTotals.value.find(
+    (candidate) => candidate.code === accountCode,
+  );
+  if (!account || account.balance == null) return "—";
+
+  let balanceCents = Math.round(Number(account.balance) * 100);
+  if (!Number.isSafeInteger(balanceCents)) return "—";
+
+  if (editingBookNumber.value) {
+    const original = ledgerEntries.value.find(
+      (entry) => entry.number === editingBookNumber.value,
+    );
+    const originalNetCents = (original?.lines ?? []).reduce(
+      (sum, line) =>
+        line.account === accountCode
+          ? sum +
+            Math.round(Number(line.debit || 0) * 100) -
+            Math.round(Number(line.credit || 0) * 100)
+          : sum,
+      0,
+    );
+    balanceCents -= originalNetCents;
+  }
+
+  const effectiveLines = editingBookNumber.value
+    ? journalForm.value.lines
+    : splitJournalDraft.value.lines;
+  for (const line of effectiveLines.slice(0, lineIndex + 1)) {
+    if (line.account !== accountCode) continue;
+    balanceCents +=
+      Math.round(Number(line.debit || 0) * 100) -
+      Math.round(Number(line.credit || 0) * 100);
+  }
+
+  return money(balanceCents / 100);
+}
 </script>
 
 <template>
@@ -299,12 +338,13 @@ const accountBalance = (account) =>
           <template v-else>
             <div
               class="bg-(--color-table-background) text-(--color-primary) border-(--color-border) overflow-x-auto rounded-lg border">
-              <table class="min-w-195 w-full text-left">
+              <table class="min-w-215 w-full text-left">
                 <colgroup>
+                  <col class="w-[35%]" />
                   <col class="w-[15%]" />
-                  <col class="w-[15%]" />
-                  <col class="w-[10%]" />
-                  <col class="w-[10%]" />
+                  <col class="w-[9%]" />
+                  <col class="w-[9%]" />
+                  <col class="w-[12%]" />
                   <col class="w-[10%]" />
                   <col class="w-[5%]" />
                   <col class="w-[5%]" />
@@ -316,6 +356,7 @@ const accountBalance = (account) =>
                     <th>EXTERNE</th>
                     <th>DEBET (€)</th>
                     <th>CREDIT (€)</th>
+                    <th>LOPEND SALDO</th>
                     <th v-if="!editingBookNumber">BEDRAG IS</th>
                     <th v-if="!editingBookNumber">BTW %</th>
                     <th></th>
@@ -326,7 +367,7 @@ const accountBalance = (account) =>
                     v-for="(line, index) in journalForm.lines"
                     :key="index"
                     class="border-(--color-border) border-t">
-                    <td class="p-2.5">
+                    <td class="p-1.5">
                       <select
                         v-model="line.account"
                         class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) w-full"
@@ -385,6 +426,9 @@ const accountBalance = (account) =>
                         class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) w-full text-right"
                         placeholder="0,00"
                         aria-label="Creditbedrag" />
+                    </td>
+                    <td class="p-2.5 text-right font-medium">
+                      {{ runningBalance(line.account, index) }}
                     </td>
                     <td v-if="!editingBookNumber" class="p-2.5">
                       <select

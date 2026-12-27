@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref } from "vue";
+import { computed, inject, onMounted, onUnmounted, ref, watch } from "vue";
 import { Printer, X } from "@lucide/vue";
 import { invoicePaymentDays, invoiceTaxSummary } from "../invoiceTemplate.mjs";
 
@@ -8,6 +8,7 @@ const emit = defineEmits(["close"]);
 const { companyDetails, companyDetailsLoading, companyDetailsLoadError, externen, money, shortDate } =
   inject("bookkeeping");
 const closeButton = ref(null);
+let previousTitle = "";
 const customer = computed(() =>
   externen.value.find((party) => String(party.id) === String(props.invoice.customerId)),
 );
@@ -43,11 +44,20 @@ function printInvoice() {
   window.print();
 }
 
+watch(() => props.invoice.number, (number) => {
+  document.title = number;
+});
+
 onMounted(() => {
+  previousTitle = document.title;
+  document.title = props.invoice.number;
   document.body.classList.add("invoice-print-open");
   closeButton.value?.focus();
 });
-onUnmounted(() => document.body.classList.remove("invoice-print-open"));
+onUnmounted(() => {
+  document.title = previousTitle;
+  document.body.classList.remove("invoice-print-open");
+});
 </script>
 
 <template>
@@ -88,10 +98,10 @@ onUnmounted(() => document.body.classList.remove("invoice-print-open"));
                 <div v-if="companyDetails.kvk_nummer">KvK nr: {{ companyDetails.kvk_nummer }}</div>
               </div>
             </header>
-            <h1 class="invoice-title">{{ invoice.isPlatformBooking ? "INTERNE PLATFORMBOEKING" : "FACTUUR" }}</h1>
+            <!-- <h1 class="invoice-title">{{ invoice.isPlatformBooking ? "INTERNE PLATFORMBOEKING" : "FACTUUR" }}</h1>
             <p v-if="invoice.isPlatformBooking" class="invoice-reconstruction">
               Intern overzicht voor de administratie; niet verzenden als factuur. De omzet-btw over de reisbureaumarge wordt apart geboekt na aftrek van commissie en tourkosten.
-            </p>
+            </p> -->
             <p v-if="invoice.isReconstructed" class="invoice-reconstruction">
               Reconstructie uit boekingen — geen originele factuur. De datum is de boekdatum.
               <template v-if="!taxSummary"> De btw-specificatie is niet bekend.</template>

@@ -62,6 +62,14 @@ h1, h2 {
   color: var(--color-primary);
 }
 
+.status-pill.invoice-status-pill {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 7rem;
+  text-align: center;
+  white-space: nowrap;
+}
+
 .pill-onbekend {
   color:var(--color-red-800);
 }
@@ -75,7 +83,31 @@ h1, h2 {
   color: white;
   background: var(--color-red-800);
   padding: 1px 4px;
+  border: 1px black solid;
 }
+
+.pill-concept {
+  color: var(--color-red-900);;
+  background: var(--color-emerald-200);
+  padding: 1px 4px;
+  border: 1px black solid;
+}
+
+.pill-openstaand {
+  color: var(--color-red-900);;
+  background: var(--color-red-100);
+  padding: 1px 4px;
+  border: 1px black solid;
+}
+.pill-betaald {
+  color: var(--color-slate-900);;
+  background: var(--color-green-400);
+  padding: 1px 4px;
+  width: 90px;
+  border: 1px black solid;
+}
+
+
 
 .status-te-laat {
   background-color: var(--color-red-800);

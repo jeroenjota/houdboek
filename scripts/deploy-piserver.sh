@@ -39,60 +39,63 @@ rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
   server/package.json server/index.js server/db.js server/accounts.js server/sourceLinks.js server/fiscalYearClosing.js \
   "$server:$release/server/"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
-  src/invoiceNumber.mjs "$server:$release/src/"
+  src/invoiceNumber.mjs src/salesAccounts.mjs "$server:$release/src/"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
   scripts/prune-piserver-releases.cjs "$server:$release/scripts/"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
   .houdboek-deploy/ "$server:$release/dist/"
 
-ssh "${ssh_options[@]}" "$server" bash -s -- "$release" "$app_root" <<'REMOTE'
+ssh "${ssh_options[@]}" "$server" "umask 077; cat > '$release/scripts/activate-release.sh'" << 'REMOTE'
 set -euo pipefail
 release="$1"
 app_root="$2"
 release_id="${release##*/}"
 export PATH="/opt/houdboek/node/bin:$PATH"
+trap 'rm -f -- "$release/scripts/activate-release.sh"' EXIT
 
 test -r "$release/package-lock.json"
-sudo -A test -r /etc/houdboek/api.env
+sudo test -r /etc/houdboek/api.env
 cd "$release"
 npm ci --omit=dev
 
-sudo -A install -d -m 755 /var/www/houdboek/releases
-sudo -A cp -a "$release/dist" "/var/www/houdboek/releases/$release_id"
+sudo install -d -m 755 /var/www/houdboek/releases
+sudo cp -a "$release/dist" "/var/www/houdboek/releases/$release_id"
 previous="$(readlink "$app_root/current" || true)"
 rollback_api() {
   if [ -n "$previous" ]; then
     ln -s "$previous" "$app_root/current.new"
     mv -Tf "$app_root/current.new" "$app_root/current"
-    sudo -A systemctl restart houdboek-api
+    sudo systemctl restart houdboek-api
   else
-    sudo -A systemctl stop houdboek-api
+    sudo systemctl stop houdboek-api
     rm -f "$app_root/current"
   fi
 }
 ln -s "$release" "$app_root/current.new"
 mv -Tf "$app_root/current.new" "$app_root/current"
-if ! sudo -A systemctl restart houdboek-api || \
+if ! sudo systemctl restart houdboek-api || \
    ! curl --retry 5 --retry-connrefused --retry-delay 1 -fs http://127.0.0.1:3001/api/status > /dev/null; then
   rollback_api
   echo "API-start mislukt; de webversie is niet gewijzigd." >&2
   exit 1
 fi
 
-if ! sudo -A ln -s "/var/www/houdboek/releases/$release_id" /var/www/houdboek/current.new; then
+if ! sudo ln -s "/var/www/houdboek/releases/$release_id" /var/www/houdboek/current.new; then
   rollback_api
   echo "Webversie voorbereiden mislukt; de API is teruggezet." >&2
   exit 1
 fi
-if ! sudo -A mv -Tf /var/www/houdboek/current.new /var/www/houdboek/current; then
-  sudo -A rm -f /var/www/houdboek/current.new
+if ! sudo mv -Tf /var/www/houdboek/current.new /var/www/houdboek/current; then
+  sudo rm -f /var/www/houdboek/current.new
   rollback_api
   echo "Webversie activeren mislukt; de API is teruggezet." >&2
   exit 1
 fi
-if ! sudo -A /opt/houdboek/node/bin/node "$release/scripts/prune-piserver-releases.cjs" "$release" "$previous"; then
+if ! sudo /opt/houdboek/node/bin/node "$release/scripts/prune-piserver-releases.cjs" "$release" "$previous"; then
   echo "De nieuwe versie is actief, maar oude releases konden niet worden opgeruimd." >&2
   exit 1
 fi
 printf 'Deploy gereed: %s\n' "$release_id"
 REMOTE
+ssh "${ssh_options[@]}" -tt "$server" \
+  "bash '$release/scripts/activate-release.sh' '$release' '$app_root'" < /dev/tty

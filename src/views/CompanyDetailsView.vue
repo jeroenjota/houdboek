@@ -34,6 +34,7 @@ const readingLogo = ref(false);
 const formError = ref("");
 const accountRoleSettingsError = ref("");
 const closingResultAccountId = ref("");
+const closingPrivateAccountId = ref("");
 const closingPreview = ref(null);
 const closingPreviewError = ref("");
 const closingPreviewLoading = ref(false);
@@ -51,9 +52,19 @@ const closingResultAccount = computed(() =>
     (account) => String(account.id) === String(closingResultAccountId.value),
   ),
 );
+const closingPrivateAccount = computed(() =>
+  ledgerAccounts.find(
+    (account) => String(account.id) === String(closingPrivateAccountId.value),
+  ),
+);
+const closingAccountsMatch = computed(
+  () =>
+    closingResultAccountId.value &&
+    closingResultAccountId.value === closingPrivateAccountId.value,
+);
 
 watch(
-  [() => accountRoleSettings.value.fiscalYear, closingResultAccountId],
+  [() => accountRoleSettings.value.fiscalYear, closingResultAccountId, closingPrivateAccountId],
   () => {
     closingPreviewVersion += 1;
     closingPreview.value = null;
@@ -74,6 +85,11 @@ async function loadClosingPreview() {
       accountRoleSettings.value.fiscalYear,
       closingResultAccountId.value,
     );
+    if (!preview.openingBalances.some(
+      (opening) => opening.accountId === Number(closingPrivateAccountId.value),
+    )) {
+      throw new Error("De gekozen privérekening is geen beschikbare balansrekening.");
+    }
     if (version === closingPreviewVersion) {
       closingPreview.value = preview;
       showClosingPreviewModal.value = true;
@@ -587,31 +603,52 @@ async function saveAccountRoleSettings() {
           </h2>
           <p class="mt-2 text-xs">
             Bereken een momentopname voor {{ accountRoleSettings.fiscalYear }}.
-Controleer of de gekozen balansrekening
-            daadwerkelijk de juiste vermogensrekening is.
+            Kies de rekeningen voor eigen vermogen en privéboekingen.
           </p>
-          <p class="mt-3 rounded-lg bg-[#fbf1e9] p-3 text-xs text-[#a46e48]">
-            Verreken vóór de jaarafsluiting het saldo van PRIV (privé-uitgaven
-            en stortingen) handmatig met VERM (eigen vermogen). Kies hieronder
-            de rekening voor eigen vermogen (standaard VERM) als rekening voor het resultaat.
-          </p>
-          <label class="form-label mt-3">
-            Vermogensrekening voor resultaat
-            <select v-model="closingResultAccountId" class="form-input">
-              <option value="">Selecteer een rekening</option>
-              <option
-                v-for="account in closingResultAccounts"
-                :key="account.id"
-                :value="String(account.id)">
-                {{ account.code }} — {{ account.name }}
-              </option>
-            </select>
-          </label>
+          <!-- <p class="mt-3 rounded-lg bg-[#fbf1e9] p-3 text-xs text-[#a46e48]">
+            Het resultaat wordt in de voorgestelde beginbalans verwerkt op de
+            vermogensrekening. Het privésaldo blijft op de privérekening staan;
+            verreken dit zo nodig handmatig.
+          </p> -->
+
+          <div class="flex justify-between">
+            <label class="form-label mt-3">
+              Vermogensrekening voor resultaat
+              <select v-model="closingResultAccountId" class="form-input">
+                <option value="">Selecteer een rekening</option>
+                <option
+                  v-for="account in closingResultAccounts"
+                  :key="account.id"
+                  :value="String(account.id)">
+                  {{ account.code }} — {{ account.name }}
+                </option>
+              </select>
+            </label>
+            <label class="form-label mt-3">
+              Rekening voor privéboekingen
+              <select v-model="closingPrivateAccountId" class="form-input">
+                <option value="">Selecteer een rekening</option>
+                <option
+                  v-for="account in closingResultAccounts"
+                  :key="account.id"
+                  :value="String(account.id)">
+                  {{ account.code }} — {{ account.name }}
+                </option>
+              </select>
+            </label>
+            <p v-if="closingAccountsMatch" role="alert" class="mt-2 text-xs text-[#a46e48]">
+              Kies verschillende rekeningen voor eigen vermogen en privé.
+            </p>
+          </div>
           <button
             type="button"
             class="primary-button hover:bg-(--color-hover) text-(--color-surface) border-(--color-border) mt-2 h-10 rounded-lg border px-4 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-60"
             :disabled="
               !closingResultAccountId ||
+              !closingPrivateAccountId ||
+              !closingResultAccount ||
+              !closingPrivateAccount ||
+              closingAccountsMatch ||
               closingPreviewLoading ||
               !accountRoleSettings.openingBalancesAvailable
             "
@@ -646,9 +683,10 @@ Controleer of de gekozen balansrekening
           </button>
         </section>
         <FiscalYearClosingPreviewModal
-          v-if="showClosingPreviewModal && closingPreview"
+          v-if="showClosingPreviewModal && closingPreview && closingResultAccount && closingPrivateAccount"
           :preview="closingPreview"
           :result-account="closingResultAccount"
+          :private-account="closingPrivateAccount"
           :saving-opening-balances="carryingForward"
           :opening-balance-save-error="carryForwardError"
           @close="showClosingPreviewModal = false"

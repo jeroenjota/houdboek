@@ -4,6 +4,7 @@ import { X } from "@lucide/vue";
 import DataTable from "./DataTable.vue";
 import FooterInfo from "./FooterInfo.vue";
 import { compareJournalPositions } from "../journalSorting.js";
+import { filterJournalEntriesByPeriod, totalJournalEntries } from "../journalOverview.js";
 
 const props = defineProps({
   account: { type: Object, default: null },
@@ -21,6 +22,11 @@ const {
   partyName,
 } = inject("bookkeeping");
 const closeButton = ref(null);
+const fromDate = ref("");
+const toDate = ref("");
+const invalidPeriod = computed(() =>
+  Boolean(fromDate.value && toDate.value && fromDate.value > toDate.value),
+);
 
 const openingBalanceCents = computed(() => {
   if (!openingBalancesAvailable.value) return undefined;
@@ -87,17 +93,11 @@ const entries = computed(() => {
     };
   });
 });
-const entryTotals = computed(() => {
-  const cents = entries.value.reduce(
-    (totals, entry) => {
-      totals.debit += Math.round(Number(entry.debit || 0) * 100);
-      totals.credit += Math.round(Number(entry.credit || 0) * 100);
-      return totals;
-    },
-    { debit: 0, credit: 0 },
-  );
-  return { debit: cents.debit / 100, credit: cents.credit / 100 };
-});
+const filteredEntries = computed(() =>
+  filterJournalEntriesByPeriod(entries.value, fromDate.value, toDate.value),
+);
+const entryTotals = computed(() => totalJournalEntries(entries.value));
+const filteredTotals = computed(() => totalJournalEntries(filteredEntries.value));
 const balance = computed(() => {
   if (!openingBalancesAvailable.value) return undefined;
   if (props.account) {
@@ -121,6 +121,8 @@ const balance = computed(() => {
 });
 
 watch(() => props.account || props.external, async (selection) => {
+  fromDate.value = "";
+  toDate.value = "";
   if (selection) {
     await nextTick();
     closeButton.value?.focus();
@@ -150,6 +152,19 @@ watch(() => props.account || props.external, async (selection) => {
           <X :size="18" />
         </button>
       </div>
+      <div class="mb-3 flex flex-wrap items-end gap-3">
+        <label class="form-label">
+          Van
+          <input v-model="fromDate" type="date" class="form-input" />
+        </label>
+        <label class="form-label">
+          Tot en met
+          <input v-model="toDate" type="date" class="form-input" />
+        </label>
+        <p v-if="invalidPeriod" role="alert" class="text-sm text-[#a46e48]">
+          De begindatum moet op of vóór de einddatum liggen.
+        </p>
+      </div>
       <DataTable class="min-h-0 flex-1" table-class="min-w-[900px] bg-(--color-table-background) text-(--color-primary)">
         <thead>
           <tr>
@@ -166,7 +181,7 @@ watch(() => props.account || props.external, async (selection) => {
         </thead>
         <tbody>
           <tr
-            v-for="entry in entries"
+            v-for="entry in filteredEntries"
             :key="entry.key"
             class="table-row cursor-pointer"
             @click="emit('select', entry.key)">
@@ -188,13 +203,23 @@ watch(() => props.account || props.external, async (selection) => {
             <td class="text-right">{{ entry.credit ? money(entry.credit) : "—" }}</td>
             <td class="text-right">{{ entry.runningBalance === undefined ? "—" : money(entry.runningBalance) }}</td>
           </tr>
-          <tr v-if="!entries.length">
+          <tr v-if="!filteredEntries.length">
             <td colspan="9" class="py-6 text-center">Geen boekingen gevonden.</td>
           </tr>
         </tbody>
+        <tfoot class="bg-(--color-table-background) sticky bottom-0 font-semibold">
+          <tr class="border-(--color-border) border-t">
+            <th colspan="6">Totaal geselecteerde periode</th>
+            <td class="text-right">{{ money(filteredTotals.debit) }}</td>
+            <td class="text-right">{{ money(filteredTotals.credit) }}</td>
+            <td class="text-right" :aria-label="`Saldo geselecteerde periode: ${money(filteredTotals.balance)}`">
+              {{ money(filteredTotals.balance) }}
+            </td>
+          </tr>
+        </tfoot>
       </DataTable>
       <FooterInfo
-        footer-title="Totalen"
+        footer-title="Boekjaartotalen"
         :footer-text-items="[
           `Debet: ${money(entryTotals.debit)}`,
           `Credit: ${money(entryTotals.credit)}`,

@@ -1,12 +1,12 @@
 <script setup>
-import { computed, inject, onMounted, ref } from "vue";
+import { computed, inject, onMounted, reactive, ref } from "vue";
 import DataTable from "../components/DataTable.vue";
 import FooterInfo from "../components/FooterInfo.vue";
 import CreatePurchaseInvoiceModal from "../components/CreatePurchaseInvoiceModal.vue";
 import CreatePlatformTourBookingModal from "../components/CreatePlatformTourBookingModal.vue";
 import InvoicePreviewModal from "../components/InvoicePreviewModal.vue";
 import { invoiceDueDate } from "../invoiceDueDate.mjs";
-import { invoiceDisplayStatus } from "../invoiceStatus.mjs";
+import { purchaseInvoiceStatus, sortInvoices } from "../invoiceSorting.mjs";
 import {
   Check,
   ChevronLeft,
@@ -49,11 +49,35 @@ const {
 } = inject("bookkeeping");
 
 const invoiceType = ref("verkoop");
-const purchaseInvoiceStatus = (invoice) =>
-  invoiceDisplayStatus(
-    invoice.betaaldatum ? "paid" : "open",
-    invoice.vervaldatum?.slice(0, 10),
-  );
+const sortSettings = reactive({
+  verkoop: { column: "", direction: "asc" },
+  inkoop: { column: "", direction: "asc" },
+});
+const activeSort = computed(() => sortSettings[invoiceType.value]);
+const invoiceColumns = computed(() => [
+  { key: "number", label: "FACTUUR" },
+  { key: "party", label: invoiceType.value === "verkoop" ? "KLANT" : "LEVERANCIER" },
+  { key: "date", label: "DATUM" },
+  { key: "due", label: "VERVALDATUM" },
+  { key: "amount", label: "BEDRAG" },
+  { key: "status", label: "STATUS" },
+]);
+function sortBy(column) {
+  if (activeSort.value.column === column) {
+    activeSort.value.direction = activeSort.value.direction === "asc" ? "desc" : "asc";
+  } else {
+    activeSort.value.column = column;
+    activeSort.value.direction = "asc";
+  }
+}
+function sortIndicator(column) {
+  if (activeSort.value.column !== column) return "↕";
+  return activeSort.value.direction === "asc" ? "↑" : "↓";
+}
+function ariaSort(column) {
+  if (activeSort.value.column !== column) return "none";
+  return activeSort.value.direction === "asc" ? "ascending" : "descending";
+}
 const showPurchaseModal = ref(false);
 const showPlatformTourBookingModal = ref(false);
 const editingPurchaseInvoice = ref(null);
@@ -145,6 +169,12 @@ const filteredPurchaseInvoices = computed(() => {
       .includes(search),
   );
 });
+const sortedSalesInvoices = computed(() =>
+  sortInvoices(filteredInvoices.value, "verkoop", sortSettings.verkoop.column, sortSettings.verkoop.direction),
+);
+const sortedPurchaseInvoices = computed(() =>
+  sortInvoices(filteredPurchaseInvoices.value, "inkoop", sortSettings.inkoop.column, sortSettings.inkoop.direction),
+);
 const paidTotal = computed(() =>
   invoices.value
     .filter((invoice) => {
@@ -196,6 +226,36 @@ const openInvoiceCount = computed(
           </button>
         </div>
       </div>
+        <div class="flex gap-2">
+          <button
+            type="button"
+            class="primary-button text-(--color-surface) border-(--color-border) hover:bg-(--color-hover) flex h-10 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
+            :disabled="invoiceType === 'inkoop' && !!purchaseInvoicesLoadError"
+            @click="
+              if (invoiceType === 'verkoop') {
+                resetInvoiceForm();
+                showInvoiceModal = true;
+              } else {
+                editingPurchaseInvoice = null;
+                showPurchaseModal = true;
+              }
+            ">
+            <Plus :size="16" />
+            {{
+              invoiceType === "verkoop"
+                ? "Nieuwe verkoopfactuur"
+                : "Nieuwe inkoopfactuur"
+            }}
+          </button>
+          <button
+            v-if="invoiceType === 'verkoop'"
+            type="button"
+            class="primary-button text-(--color-surface) border-(--color-border) hover:bg-(--color-hover) flex h-10 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
+            @click="showPlatformTourBookingModal = true">
+            <Plus :size="15" />
+            Platformtourboeking
+          </button>
+        </div>
       <div class="flex flex-wrap items-center gap-2">
         <label
           class="border-(--color-border) bg-(--color-input-bg) flex h-9 items-center gap-2 rounded-lg border px-2.5">
@@ -213,34 +273,6 @@ const openInvoiceCount = computed(
           @click="notify('Alle statussen worden getoond.')">
           <Filter :size="13" /> Filter
         </button>
-        <button
-          v-if="invoiceType === 'verkoop'"
-          type="button"
-          class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) hover:bg-(--color-hover) flex h-10 items-center gap-2 rounded-lg border px-3 text-xs font-semibold"
-          @click="showPlatformTourBookingModal = true">
-          <Plus :size="15" />
-          Platformtourboeking
-        </button>
-        <button
-          type="button"
-          class="primary-button text-(--color-surface) border-(--color-border) flex h-10 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
-          :disabled="invoiceType === 'inkoop' && !!purchaseInvoicesLoadError"
-          @click="
-            if (invoiceType === 'verkoop') {
-              resetInvoiceForm();
-              showInvoiceModal = true;
-            } else {
-              editingPurchaseInvoice = null;
-              showPurchaseModal = true;
-            }
-          ">
-          <Plus :size="16" />
-          {{
-            invoiceType === "verkoop"
-              ? "Nieuwe verkoopfactuur"
-              : "Nieuwe inkoopfactuur"
-          }}
-        </button>
       </div>
     </header>
     <template v-if="invoiceType === 'verkoop'">
@@ -248,29 +280,32 @@ const openInvoiceCount = computed(
         class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
         <div
           class="border-(--color-border) flex shrink-0 items-center gap-2 border-b px-5 py-3">
-          <h2 class="text-(--color-primary) text-base font-semibold">
-            Facturen van dit boekjaar
-          </h2>
+          <p class="text-(--color-primary) text-base font-semibold">
+            Aantal facturen dit boekjaar
+          </p>
           <span
-            class="bg-(--color-input-bg) rounded-full px-2 py-0.5 text-xs text-slate-600">
+            class="bg-(--color-input-bg) text-primary rounded-full border px-2 py-0.5 text-xs">
             {{ filteredInvoices.length }}
           </span>
         </div>
         <DataTable class="min-h-0 flex-1 px-2" table-class="min-w-[700px]">
           <thead>
             <tr class="table-head border-(--color-border)">
-              <th>FACTUUR</th>
-              <th>KLANT</th>
-              <th>DATUM</th>
-              <th>VERVALDATUM</th>
-              <th>BEDRAG</th>
-              <th>STATUS</th>
+              <th
+                v-for="column in invoiceColumns"
+                :key="column.key"
+                :aria-sort="ariaSort(column.key)">
+                <button type="button" class="font-semibold" @click="sortBy(column.key)">
+                  {{ column.label }}
+                  <span aria-hidden="true">{{ sortIndicator(column.key) }}</span>
+                </button>
+              </th>
               <th class="text-right">Acties</th>
             </tr>
           </thead>
           <tbody>
             <tr
-              v-for="invoice in filteredInvoices"
+              v-for="invoice in sortedSalesInvoices"
               :key="invoice.number"
               class="table-row">
               <td class="text-(--color-primary) font-medium">
@@ -288,7 +323,7 @@ const openInvoiceCount = computed(
               </td>
               <td>
                 <span
-                  class="status-pill"
+                  class="status-pill invoice-status-pill"
                   :class="`pill-${statusClass(invoice.status)}`"
                   ><i
                     class="status-dot"
@@ -410,18 +445,21 @@ const openInvoiceCount = computed(
           table-class="min-w-[700px]">
           <thead>
             <tr class="table-head border-(--color-border)">
-              <th>FACTUUR</th>
-              <th>LEVERANCIER</th>
-              <th>DATUM</th>
-              <th>VERVALDATUM</th>
-              <th>BEDRAG</th>
-              <th>STATUS</th>
+              <th
+                v-for="column in invoiceColumns"
+                :key="column.key"
+                :aria-sort="ariaSort(column.key)">
+                <button type="button" class="font-semibold" @click="sortBy(column.key)">
+                  {{ column.label }}
+                  <span aria-hidden="true">{{ sortIndicator(column.key) }}</span>
+                </button>
+              </th>
               <th></th>
             </tr>
           </thead>
           <tbody>
             <tr
-              v-for="invoice in filteredPurchaseInvoices"
+              v-for="invoice in sortedPurchaseInvoices"
               :key="invoice.id"
               class="table-row">
               <td class="font-medium">{{ invoice.factuurnummer }}</td>
@@ -431,7 +469,7 @@ const openInvoiceCount = computed(
               <td class="font-semibold">{{ money(invoice.totaal) }}</td>
               <td>
                 <span
-                  class="status-pill"
+                  class="status-pill invoice-status-pill"
                   :class="`pill-${statusClass(purchaseInvoiceStatus(invoice))}`">
                   <i
                     class="status-dot"

@@ -184,14 +184,6 @@ watch(
             maxlength="160"
             autocomplete="address-line1" />
         </label>
-        <label class="col-span-2 grid gap-1 text-sm font-medium">
-          Adresregel 2
-          <input
-            v-model="createForm.adres2"
-            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
-            maxlength="160"
-            autocomplete="address-line2" />
-        </label>
         <label class="grid gap-1 text-sm font-medium">
           Postcode
           <input
@@ -208,15 +200,15 @@ watch(
             maxlength="100"
             autocomplete="address-level2" />
         </label>
-        <label class="grid gap-1 text-sm font-medium">
+        <!-- <label class="grid gap-1 text-sm font-medium">
           Landcode
           <input
             v-model="createForm.land_code"
             class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) uppercase"
             maxlength="2"
             autocomplete="country" />
-        </label>
-        <label class="grid gap-1 text-sm font-medium">
+        </label> -->
+        <label class="col-span-2 grid gap-1 text-sm font-medium">
           Telefoon
           <input
             v-model="createForm.telefoon"

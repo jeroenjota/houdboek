@@ -7,7 +7,7 @@ import { dutchLedgerAccounts } from "./accounts.js";
 import { nextInvoiceNumber } from "../src/invoiceNumber.mjs";
 import { referenceCandidates, sameFinancialJournalLines } from "./sourceLinks.js";
 import { calculateFiscalYearClosing, FiscalYearClosingError } from "./fiscalYearClosing.js";
-import { eligibleSalesAccounts } from "../src/salesAccounts.mjs";
+import { eligibleInvoiceAccounts, eligibleSalesAccounts } from "../src/salesAccounts.mjs";
 
 const app = express();
 app.use(cors());
@@ -317,16 +317,13 @@ async function prepareSalesPosting(connection, invoice) {
       throw new InvoicePostingError("De bedragen van een factuurregel komen niet overeen.");
     }
     const [accounts] = await connection.query(
-      `SELECT id, rekeningcode, categorie AS category,
-              normale_zijde AS normalSide,
-              externe_verplicht AS externalRequired
+      `SELECT id, rekeningcode AS code, externe_verplicht AS externalRequired
        FROM grootboekrekeningen WHERE rekeningcode = ? AND actief = 1`,
       [line.rekeningcode],
     );
     if (accounts.length !== 1 ||
-        eligibleSalesAccounts(accounts).length !== 1 ||
-        Number(accounts[0].id) === debtorId) {
-      throw new InvoicePostingError("Controleer de actieve verkooprekeningen.");
+        eligibleInvoiceAccounts(accounts, debtorId, vatId).length !== 1) {
+      throw new InvoicePostingError("Controleer de actieve tegenrekeningen van de factuurregels.");
     }
     netCents += net;
     vatCents += vat;

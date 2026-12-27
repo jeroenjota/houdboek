@@ -11,6 +11,67 @@ const dateKey = (value) => String(value ?? "").slice(0, 10);
 const toIsoDate = (date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 
+function yearMonths(year) {
+  if (!Number.isInteger(year) || year < 1000 || year > 9999) {
+    throw new Error("Ongeldig boekjaar voor het financieel overzicht.");
+  }
+  return Array.from({ length: 12 }, (_, index) => {
+    const date = new Date(year, index, 1);
+    return {
+      key: `${year}-${String(index + 1).padStart(2, "0")}`,
+      label: new Intl.DateTimeFormat("nl-NL", { month: "short" }).format(date),
+    };
+  });
+}
+
+export function calculateAccountMonthlyTotals(ledgerEntries, accountCode, fiscalYear) {
+  const months = yearMonths(fiscalYear).map((month) => ({
+    ...month,
+    debitCents: 0,
+    creditCents: 0,
+  }));
+  const byMonth = new Map(months.map((month) => [month.key, month]));
+  for (const entry of ledgerEntries) {
+    if (!isInFiscalYear(entry.date, fiscalYear)) continue;
+    const month = byMonth.get(dateKey(entry.date).slice(0, 7));
+    if (!month) continue;
+    for (const line of entry.lines ?? []) {
+      if (line.account !== accountCode) continue;
+      month.debitCents += toCents(line.debit);
+      month.creditCents += toCents(line.credit);
+    }
+  }
+  return months.map((month) => ({
+    ...month,
+    debit: month.debitCents / 100,
+    credit: month.creditCents / 100,
+    balance: (month.debitCents - month.creditCents) / 100,
+  }));
+}
+
+export function calculateAccountYearComparison(ledgerEntries, accountCode, fiscalYear) {
+  const current = calculateAccountMonthlyTotals(ledgerEntries, accountCode, fiscalYear);
+  const previous = fiscalYear > 1000
+    ? calculateAccountMonthlyTotals(ledgerEntries, accountCode, fiscalYear - 1)
+    : null;
+  return current.map((month, index) => ({
+    key: month.key,
+    label: month.label,
+    current: month,
+    previous: previous?.[index] ?? null,
+  }));
+}
+
+export function calculateAccountChartScale(months) {
+  const amounts = months.flatMap((month) =>
+    month.previous
+      ? [Math.abs(month.previous.balance), Math.abs(month.current.balance)]
+      : [Math.abs(month.current.balance)],
+  );
+  const max = Math.max(0, ...amounts) || 1;
+  return { min: 0, max, range: max, zeroPercent: 100 };
+}
+
 export function calculateOverviewData({
   invoices = [],
   ledgerEntries = [],
@@ -117,6 +178,7 @@ export function calculateOverviewData({
   for (const entry of ledgerEntries) {
     const date = dateKey(entry.date);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const isSalesInvoice = entry.entryMode === "invoice";
     const entryYear = Number(date.slice(0, 4));
     const entryMonth = Number(date.slice(5, 7)) - 1;
     const inQuarter =
@@ -152,10 +214,10 @@ export function calculateOverviewData({
       const rate = Number(line.vatRate);
       if (
         inQuarter &&
-        account?.category === "W&V" &&
+        (isSalesInvoice || account?.category === "W&V") &&
         (rate === 9 || rate === 21)
       ) {
-        const isRevenue = account.normalSide === "credit";
+        const isRevenue = isSalesInvoice || account.normalSide === "credit";
         const baseCents = isRevenue
           ? creditCents - debitCents
           : debitCents - creditCents;
@@ -252,17 +314,11 @@ export function calculateOverviewData({
   ).length;
   
 
-  const startMonth = Math.max(0, month - 5);
-  const months = Array.from({ length: 6 }, (_, index) => {
-    const date = new Date(year, startMonth + index, 1);
-    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-    return {
-      key,
-      label: new Intl.DateTimeFormat("nl-NL", { month: "short" }).format(date),
-      incomeCents: 0,
-      expenseCents: 0,
-    };
-  });
+  const months = yearMonths(year).map((month) => ({
+    ...month,
+    incomeCents: 0,
+    expenseCents: 0,
+  }));
   const monthIndex = new Map(months.map((item, index) => [item.key, index]));
   for (const transaction of bankTransactions) {
     const date = dateKey(transaction.boekdatum);
@@ -306,7 +362,7 @@ export function calculateOverviewData({
       .filter((invoice) => isInFiscalYear(invoice.dateIso, year))
       .slice()
       .sort((left, right) => dateKey(right.dateIso).localeCompare(dateKey(left.dateIso)))
-      .slice(0, 6),
+      .slice(0, 4),
   };
 }
 
