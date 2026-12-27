@@ -2,6 +2,7 @@
 import { computed, inject, onMounted, onUnmounted, ref, watch } from "vue";
 import { Printer, X } from "@lucide/vue";
 import { invoicePaymentDays, invoiceTaxSummary } from "../invoiceTemplate.mjs";
+import fontLicenseUrl from "@expo-google-fonts/eb-garamond/LICENSE_FONT?url";
 
 const props = defineProps({ invoice: { type: Object, required: true } });
 const emit = defineEmits(["close"]);
@@ -68,6 +69,7 @@ onUnmounted(() => {
           <div>
             <h2 id="invoice-preview-title">Afdrukvoorbeeld {{ invoice.number }}</h2>
             <p>Gebruikt de huidige bedrijfsgegevens en klantkaart.</p>
+            <p><a :href="fontLicenseUrl" target="_blank" rel="noopener noreferrer">EB Garamond-licentie</a></p>
             <p v-if="companyDetailsLoading">Bedrijfsgegevens laden...</p>
             <p v-else-if="companyDetailsLoadError" role="alert">Bedrijfsgegevens konden niet worden geladen: {{ companyDetailsLoadError }}</p>
             <p v-else-if="!companyDetails.bedrijfsnaam?.trim()" role="alert">Vul eerst de bedrijfsnaam in bij Instellingen.</p>
@@ -185,6 +187,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+@font-face { font-family: "Houdboek EB Garamond"; src: url("@expo-google-fonts/eb-garamond/400Regular/EBGaramond_400Regular.ttf") format("truetype"); font-style: normal; font-weight: 400; }
+@font-face { font-family: "Houdboek EB Garamond"; src: url("@expo-google-fonts/eb-garamond/700Bold/EBGaramond_700Bold.ttf") format("truetype"); font-style: normal; font-weight: 700; }
 .invoice-print-preview { position: fixed; inset: 0; z-index: 100; display: flex; justify-content: center; padding: 1rem; background: rgb(0 0 0 / 65%); }
 .invoice-preview-window { display: flex; width: min(100%, 980px); min-height: 0; flex-direction: column; border-radius: 12px; background: #e5e7eb; color: #111827; overflow: hidden; }
 .invoice-preview-toolbar { display: flex; justify-content: space-between; gap: 1rem; padding: 0.8rem 1rem; background: #fff; font: 14px/1.4 system-ui, sans-serif; }
@@ -195,7 +199,7 @@ onUnmounted(() => {
 .invoice-print-button, .invoice-close-button { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; border: 1px solid #6b7280; border-radius: 6px; padding: 0.5rem 0.65rem; background: #fff; color: #111827; cursor: pointer; }
 .invoice-print-button:disabled { opacity: 0.5; cursor: not-allowed; }
 .invoice-preview-scroll { min-height: 0; overflow: auto; padding: 16px; }
-.invoice-sheet { page: invoice; box-sizing: border-box; width: 210mm; min-height: 297mm; margin: 0 auto; padding: 12mm 18mm; background: white; color: black; box-shadow: 0 2px 12px rgb(0 0 0 / 18%); font: 11pt/1.3 Garamond, "Times New Roman", serif; }
+.invoice-sheet { page: invoice; box-sizing: border-box; width: 210mm; min-height: 297mm; margin: 0 auto; padding: 12mm 18mm; background: white; color: black; box-shadow: 0 2px 12px rgb(0 0 0 / 18%); font: 11pt/1.3 "Houdboek EB Garamond", serif; }
 .invoice-header { display: flex; min-height: 31mm; justify-content: space-between; gap: 10mm; border-bottom: 0.5pt solid #4d70e6; }
 .invoice-logo { width: 56mm; height: 29mm; }
 .invoice-logo img { width: 100%; height: 100%; object-fit: contain; object-position: left top; }
@@ -208,14 +212,14 @@ onUnmounted(() => {
 .invoice-meta dt, .invoice-meta dd { margin: 0; }
 .invoice-meta dd { font-weight: bold; }
 .invoice-lines { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.invoice-col-description { width: 52%; }
+.invoice-col-description { width: 54.5%; }
 .invoice-col-quantity { width: 7%; }
-.invoice-col-unit { width: 12%; }
-.invoice-col-price { width: 14%; }
+.invoice-col-unit { width: 8.5%; }
+.invoice-col-price { width: 15%; }
 .invoice-col-total { width: 15%; }
 .invoice-lines th, .invoice-lines td { padding: 0.6mm 1mm; vertical-align: top; overflow-wrap: anywhere; text-align: left; }
 .invoice-lines thead { border-bottom: 0.5pt solid #4d70e6; }
-.invoice-lines tbody { border-bottom: 0.5pt solid #4d70e6; }
+.invoice-lines tbody tr { border-bottom: 0.5pt solid #4d70e6; }
 .invoice-lines .invoice-number { text-align: right; }
 .invoice-totals { width: 50%; margin: 6mm 0 0 auto; border-top: 0.5pt solid #4d70e6; }
 .invoice-totals > div { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 3mm; padding: 0.5mm 1mm; }

@@ -40,10 +40,45 @@ test("verzendt de PDF en extra bijlagen en onderscheidt weigering van een onzeke
   assert.equal(actual.value.attachments[0].filename, "factuur-26_123.pdf");
   assert.equal(actual.value.attachments[0].content, pdf);
   assert.deepEqual(actual.value.attachments[1], message.attachments[0]);
+  assert.equal(actual.value.html, undefined);
+  assert.equal(actual.value.text, message.text);
 
   const reject = (error) => () => ({
     sendMail: async () => { throw error; },
     close: () => {},
+  });
+
+  test("plaatst een klein bedrijfslogo met veilige websitelink onder de e-mailtekst", async () => {
+    const { sendInvoiceMail } = await mail;
+    const logo = Buffer.from("logo");
+    let actual;
+    const transport = () => ({
+      sendMail: async (value) => { actual = value; return { accepted: ["klant@example.test"] }; },
+      close: () => {},
+    });
+    const message = {
+      recipient: "klant@example.test", subject: "Factuur", text: "Beste <klant>,\n\nMet vriendelijke groet,\nBedrijf & Co\n\n ",
+      pdf: Buffer.from("%PDF-test"), invoiceNumber: "26-123", logo,
+      companyName: 'Bedrijf " & Co', website: "www.example.test/pagina?a=1&b=2",
+    };
+    await sendInvoiceMail(message, transport, config);
+    assert.equal(actual.text, `${message.text}\n\nhttps://www.example.test/pagina?a=1&b=2`);
+    assert.match(actual.html, /Beste &lt;klant&gt;,<br>\n<br>\nMet vriendelijke groet/);
+    assert.match(actual.html, /Bedrijf &amp; Co<br><a href=/);
+    assert.match(actual.html, /href="https:\/\/www\.example\.test\/pagina\?a=1&amp;b=2"/);
+    assert.match(actual.html, /<img src="cid:houdboek-bedrijfslogo" alt="Bedrijf &quot; &amp; Co" style="display:block;max-width:120px;max-height:60px/);
+    assert.deepEqual(actual.attachments.at(-1), {
+      filename: "bedrijfslogo.png", content: logo, contentType: "image/png",
+      cid: "houdboek-bedrijfslogo", contentDisposition: "inline",
+    });
+
+    await sendInvoiceMail({ ...message, website: "" }, transport, config);
+    assert.equal(actual.text, message.text);
+    assert.match(actual.html, /Bedrijf &amp; Co<br><img src="cid:houdboek-bedrijfslogo"/);
+    assert.doesNotMatch(actual.html, /<a /);
+    for (const website of ["javascript://example.test", "https://user:pass@example.test", "https://example.test/\nander"]) {
+      await assert.rejects(sendInvoiceMail({ ...message, website }, transport, config), /bedrijfswebsite is ongeldig/);
+    }
   });
 
   test("controleert bestandsnamen, base64 en de totale grootte van extra bijlagen", async () => {

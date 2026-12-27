@@ -4,13 +4,19 @@ import { Mail, X } from "@lucide/vue";
 
 const {
   emailInvoice,
+  companyDetails,
+  companyDetailsLoading,
+  companyDetailsLoadError,
   money,
   sendInvoice,
   emailRecipient,
   emailSubject,
   emailMessage,
   emailAttachments,
+  emailReminderAmount,
+  emailReminderLoading,
   addEmailAttachments,
+  removeEmailAttachment,
   emailReconstructionConfirmed,
   emailError,
   emailOutcomeUnknown,
@@ -37,10 +43,10 @@ const {
           </span>
           <div>
             <h2 id="email-modal-title" class="text-lg font-semibold">
-              Factuur mailen
+              {{ emailInvoice.status === "Te laat" ? "Herinnering mailen" : "Factuur mailen" }}
             </h2>
             <p class="mt-1 text-xs text-slate-100">
-              {{ emailInvoice.number }} · {{ money(emailInvoice.amount) }}
+              {{ emailInvoice.number }} · {{ emailInvoice.status === "Te laat" && emailReminderAmount !== null ? `Openstaand ${money(emailReminderAmount)}` : money(emailInvoice.amount) }}
             </p>
           </div>
         </div>
@@ -69,11 +75,16 @@ const {
         </label>
         <label class="form-label">Bericht
           <textarea v-model="emailMessage" required maxlength="10000" rows="7"
-            :disabled="emailSending || emailOutcomeUnknown"
+            :disabled="emailSending || emailOutcomeUnknown || (emailInvoice.status === 'Te laat' && emailReminderAmount === null)"
             class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"></textarea>
         </label>
+        <div v-if="companyDetails.bedrijfslogo" class="space-y-2 text-xs">
+          <p>Het bedrijfslogo wordt onder het bericht geplaatst{{ companyDetails.website ? " met een link naar de bedrijfswebsite." : ". Stel een website in bij Instellingen om er een link aan toe te voegen." }}</p>
+          <img :src="companyDetails.bedrijfslogo" alt="Bedrijfslogo in de e-mail" class="max-h-16 max-w-30 object-contain" />
+        </div>
+        <p v-else-if="!companyDetailsLoading && !companyDetailsLoadError" class="text-xs">Voeg bij Instellingen een bedrijfslogo en website toe voor de e-mailondertekening.</p>
         <label class="form-label">Extra bijlagen
-          <input type="file" multiple :disabled="emailSending || emailOutcomeUnknown"
+          <input type="file" multiple :disabled="emailSending || emailOutcomeUnknown || (emailInvoice.status === 'Te laat' && emailReminderAmount === null)"
             class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
             @change="addEmailAttachments" />
         </label>
@@ -81,11 +92,13 @@ const {
           <li v-for="(file, index) in emailAttachments" :key="index" class="flex items-center justify-between gap-2">
             <span class="break-all">{{ file.name }} ({{ (file.size / 1_000_000).toLocaleString("nl-NL", { maximumFractionDigits: 2 }) }} MB)</span>
             <button type="button" class="shrink-0 underline" :disabled="emailSending || emailOutcomeUnknown"
-              :aria-label="`Bijlage ${file.name} verwijderen`" @click="emailAttachments.splice(index, 1)">Verwijderen</button>
+              :aria-label="`Bijlage ${file.name} verwijderen`" @click="removeEmailAttachment(index)">Verwijderen</button>
           </li>
         </ul>
         <p class="text-xs">Extra bijlagen: maximaal 100 bestanden en samen 25 MB. De SMTP-provider kan een lagere limiet hanteren.</p>
+        <p v-if="emailInvoice.status === 'Te laat'" class="text-xs">De factuur-PDF wordt opnieuw gemaakt. Kies eerder meegestuurde extra bijlagen opnieuw.</p>
         <p class="text-xs">De browser downloadt de factuur-PDF vóór de verzending. Controleer of de download is toegestaan en bewaar het bestand. Een concept wordt na acceptatie door de SMTP-server openstaand.</p>
+        <p v-if="emailReminderLoading" class="text-xs">Openstaand bedrag laden…</p>
         <label v-if="emailInvoice.isReconstructed" class="flex items-start gap-2 text-xs">
           <input v-model="emailReconstructionConfirmed" type="checkbox" required :disabled="emailSending || emailOutcomeUnknown" />
           Ik begrijp dat dit een gereconstrueerd overzicht is en geen originele factuur.
@@ -102,9 +115,9 @@ const {
           <button
             type="submit"
             class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold"
-            :disabled="emailSending || emailOutcomeUnknown">
+            :disabled="emailSending || emailOutcomeUnknown || emailReminderLoading || (emailInvoice.status === 'Te laat' && emailReminderAmount === null)">
             <Mail :size="14" />
-            {{ emailSending ? "Verzenden..." : "Factuur verzenden" }}
+            {{ emailSending ? "Verzenden..." : emailInvoice.status === "Te laat" ? "Herinnering verzenden" : "Factuur verzenden" }}
           </button>
         </div>
       </form>

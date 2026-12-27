@@ -9,8 +9,8 @@ import { referenceCandidates, sameFinancialJournalLines } from "./sourceLinks.js
 import { calculateFiscalYearClosing, FiscalYearClosingError } from "./fiscalYearClosing.js";
 import { eligibleInvoiceAccounts, eligibleSalesAccounts } from "../src/salesAccounts.mjs";
 import { matchesInvoicePosting } from "../src/invoiceAmounts.mjs";
-import { createInvoicePdf } from "./invoicePdf.js";
-import { allowedMailOrigin, invoicePdfFilename, MailAttachmentError, MailConfigurationError, MailDeliveryError, parseMailAttachments, sendInvoiceMail, validRecipient } from "./invoiceMail.js";
+import { createInvoicePdf, logoPng } from "./invoicePdf.js";
+import { allowedMailOrigin, invoicePdfFilename, MailAttachmentError, MailConfigurationError, MailDeliveryError, MailSignatureError, parseMailAttachments, sendInvoiceMail, validRecipient } from "./invoiceMail.js";
 
 const app = express();
 app.use(cors());
@@ -4283,7 +4283,7 @@ class InvoiceMailRequestError extends Error {
   }
 }
 
-async function invoiceMailPdf(connection, id, confirmed, createdAt) {
+async function invoiceMailPdf(connection, id, confirmed, createdAt, isReminder = false) {
   const [[invoice]] = await connection.query(
     `SELECT f.id, f.factuurnummer, f.klant_id, f.factuurdatum, f.vervaldatum,
               f.status, f.betaaldatum, f.totaal, f.gereconstrueerd,
@@ -4303,7 +4303,7 @@ async function invoiceMailPdf(connection, id, confirmed, createdAt) {
     throw new InvoiceMailRequestError(400, "Bevestig dat je een gereconstrueerd overzicht wilt verzenden.");
   }
   const [[company]] = await connection.query(
-    `SELECT bedrijfsnaam, iban, kvk_nummer, btw_nummer, telefoon, emailadres,
+    `SELECT bedrijfsnaam, iban, kvk_nummer, btw_nummer, telefoon, emailadres, website,
               straat, huisnummer, postcode, plaats, land, bedrijfslogo
        FROM bedrijfsgegevens WHERE id = 1`,
   );
@@ -4340,12 +4340,12 @@ async function invoiceMailPdf(connection, id, confirmed, createdAt) {
   };
   let pdf;
   try {
-    pdf = await createInvoicePdf({ invoice: pdfInvoice, customer: invoice, company, createdAt });
+    pdf = await createInvoicePdf({ invoice: pdfInvoice, customer: invoice, company, createdAt, isReminder });
   } catch (error) {
     console.error("Factuur-PDF maken mislukt:", error.message);
     throw new InvoiceMailRequestError(422, "De factuur-PDF kon niet worden gemaakt. Controleer het bedrijfslogo en de factuurgegevens.");
   }
-  return { pdf, invoice };
+  return { pdf, invoice, company };
 }
 
 app.post("/api/facturen/:id/mail-pdf", asyncRoute(async (req, res) => {
@@ -4353,7 +4353,8 @@ app.post("/api/facturen/:id/mail-pdf", asyncRoute(async (req, res) => {
     return res.status(403).json({ fout: "E-mail verzenden vanaf deze website is niet toegestaan." });
   }
   const id = Number(req.params.id);
-  if (!Number.isSafeInteger(id) || id < 1) {
+  if (!Number.isSafeInteger(id) || id < 1 ||
+      (req.body?.herinnering !== undefined && typeof req.body.herinnering !== "boolean")) {
     return res.status(400).json({ fout: "Ongeldige factuur." });
   }
   const connection = await pool.getConnection();
@@ -4363,7 +4364,7 @@ app.post("/api/facturen/:id/mail-pdf", asyncRoute(async (req, res) => {
     await connection.beginTransaction();
     transaction = true;
     const createdAt = new Date();
-    const { pdf, invoice } = await invoiceMailPdf(connection, id, req.body?.bevestig_reconstructie, createdAt);
+    const { pdf, invoice } = await invoiceMailPdf(connection, id, req.body?.bevestig_reconstructie, createdAt, req.body?.herinnering === true);
     await connection.commit();
     transaction = false;
     res.set({
@@ -4392,12 +4393,16 @@ app.post("/api/facturen/:id/mail-pdf", asyncRoute(async (req, res) => {
 
 app.post("/api/facturen/:id/verzenden", asyncRoute(async (req, res) => {
   const id = Number(req.params.id);
-  const { ontvanger, onderwerp, bericht, bevestig_reconstructie, pdf_hash, pdf_datum, bijlagen = [] } = req.body ?? {};
+  const { ontvanger, onderwerp, bericht, bevestig_reconstructie, pdf_hash, pdf_datum, bijlagen = [], herinnering = false, herinnering_openstaand_cent } = req.body ?? {};
   const createdAt = typeof pdf_datum === "string" ? new Date(pdf_datum) : new Date(NaN);
   if (!Number.isSafeInteger(id) || id < 1 ||
       typeof ontvanger !== "string" || !validRecipient(ontvanger.trim()) ||
       typeof onderwerp !== "string" || !onderwerp.trim() || onderwerp.length > 200 || /[\r\n]/.test(onderwerp) ||
       typeof bericht !== "string" || !bericht.trim() || bericht.length > 10000 ||
+      typeof herinnering !== "boolean" ||
+      (herinnering
+        ? !Number.isSafeInteger(herinnering_openstaand_cent) || herinnering_openstaand_cent <= 0
+        : herinnering_openstaand_cent !== undefined) ||
       typeof pdf_hash !== "string" || !/^[a-f0-9]{64}$/.test(pdf_hash) ||
       !Number.isFinite(createdAt.getTime()) || createdAt.toISOString() !== pdf_datum) {
     return res.status(400).json({ fout: "Controleer het e-mailadres, onderwerp, bericht en de gedownloade PDF." });
@@ -4423,7 +4428,14 @@ app.post("/api/facturen/:id/verzenden", asyncRoute(async (req, res) => {
     locked = true;
     await connection.beginTransaction();
     transaction = true;
-    const { pdf, invoice } = await invoiceMailPdf(connection, id, bevestig_reconstructie, createdAt);
+    const { pdf, invoice, company } = await invoiceMailPdf(connection, id, bevestig_reconstructie, createdAt, herinnering);
+    if (herinnering) {
+      const settlementInvoiceRow = await settlementInvoice(connection, "verkoop", id);
+      const settlement = await invoiceSettlementData(connection, "verkoop", settlementInvoiceRow);
+      if (amountToCents(settlement.openstaand) !== herinnering_openstaand_cent) {
+        throw new InvoiceMailRequestError(409, "Het openstaande bedrag is gewijzigd. Open de herinnering opnieuw en controleer het bedrag.");
+      }
+    }
     if (createHash("sha256").update(pdf).digest("hex") !== pdf_hash) {
       throw new InvoiceMailRequestError(409, "De factuurgegevens zijn gewijzigd. Download de nieuwe PDF en probeer opnieuw.");
     }
@@ -4434,6 +4446,9 @@ app.post("/api/facturen/:id/verzenden", asyncRoute(async (req, res) => {
       pdf,
       invoiceNumber: invoice.factuurnummer,
       attachments,
+      logo: await logoPng(company.bedrijfslogo, { width: 120, height: 60 }),
+      website: company.website,
+      companyName: company.bedrijfsnaam,
     });
     accepted = true;
     const status = ["draft", "sent"].includes(invoice.status) ? "open" : invoice.status;
@@ -4459,6 +4474,7 @@ app.post("/api/facturen/:id/verzenden", asyncRoute(async (req, res) => {
       return res.status(500).json({ fout: "De SMTP-server heeft de e-mail geaccepteerd, maar het bijwerken van de factuur is onzeker. Vernieuw en controleer de status; verstuur niet zomaar opnieuw.", verzenduitkomst_onzeker: true });
     }
     if (error instanceof InvoiceMailRequestError) return res.status(error.status).json({ fout: error.message });
+    if (error instanceof MailSignatureError) return res.status(422).json({ fout: error.message, verzenduitkomst_onzeker: false });
     if (error instanceof MailConfigurationError) {
       return res.status(503).json({ fout: error.message, verzenduitkomst_onzeker: false });
     }

@@ -10,6 +10,29 @@ export class MailDeliveryError extends Error {
 }
 
 export class MailAttachmentError extends Error {}
+export class MailSignatureError extends Error {}
+
+function escapeHtml(value) {
+  return value.replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[character]);
+}
+
+function signatureWebsite(website) {
+  const value = website?.trim();
+  if (!value) return null;
+  let url;
+  try {
+    url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(value) ? value : `https://${value}`);
+  } catch {
+    throw new MailSignatureError("De bedrijfswebsite is ongeldig. Controleer deze bij Instellingen.");
+  }
+  if (!["http:", "https:"].includes(url.protocol) || !url.hostname ||
+      url.username || url.password || /\s/.test(value)) {
+    throw new MailSignatureError("De bedrijfswebsite is ongeldig. Controleer deze bij Instellingen.");
+  }
+  return url.href;
+}
 
 export function invoicePdfFilename(invoiceNumber) {
   const filename = String(invoiceNumber).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100);
@@ -78,18 +101,27 @@ export function smtpSettings(env = process.env) {
   };
 }
 
-export async function sendInvoiceMail({ recipient, subject, text, pdf, invoiceNumber, attachments = [] }, createTransport = nodemailer.createTransport, env = process.env) {
+export async function sendInvoiceMail({ recipient, subject, text, pdf, invoiceNumber, attachments = [], logo, website, companyName }, createTransport = nodemailer.createTransport, env = process.env) {
   const settings = smtpSettings(env);
+  const url = logo ? signatureWebsite(website) : null;
+  const logoTag = logo
+    ? `<img src="cid:houdboek-bedrijfslogo" alt="${escapeHtml(companyName || "Bedrijfslogo")}" style="display:block;max-width:120px;max-height:60px;width:auto;height:auto;border:0">`
+    : "";
+  const html = logo
+    ? `<div>${escapeHtml(text.trimEnd()).replace(/\r\n?|\n/g, "<br>\n")}<br>${url ? `<a href="${escapeHtml(url)}">${logoTag}</a>` : logoTag}</div>`
+    : undefined;
   const transport = createTransport(settings.transport);
   try {
     const result = await transport.sendMail({
       from: settings.from,
       to: recipient,
       subject,
-      text,
+      text: url ? `${text}\n\n${url}` : text,
+      ...(html ? { html } : {}),
       attachments: [
         { filename: invoicePdfFilename(invoiceNumber), content: pdf, contentType: "application/pdf" },
         ...attachments,
+        ...(logo ? [{ filename: "bedrijfslogo.png", content: logo, contentType: "image/png", cid: "houdboek-bedrijfslogo", contentDisposition: "inline" }] : []),
       ],
     });
     if (!result.accepted?.length) {

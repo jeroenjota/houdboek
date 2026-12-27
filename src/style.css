@@ -49,6 +49,45 @@ h1, h2 {
   background-color: var(--color-background);
 }
 
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+  body {
+    background: white !important;
+  }
+  aside,
+  .topbar,
+  .no-print,
+  .vat-panel {
+    display: none !important;
+  }
+  .main-content {
+    padding-left: 0 !important;
+  }
+  .app-shell {
+    min-height: auto !important;
+    background: white !important;
+  }
+  .annual-report {
+    display: block !important;
+    max-width: none !important;
+    margin: 0 !important;
+    border: 0 !important;
+  }
+  .annual-company-logo {
+    print-color-adjust: exact;
+  }
+  .annual-page,
+  .annual-cover {
+    break-after: page;
+  }
+  .annual-page:last-child {
+    break-after: auto;
+  }
+}
+
 .button {
   transition-duration: 0.4s;
   border-radius: 5px;

@@ -21,7 +21,6 @@ import {
   Settings,
   Sparkles,
   UsersRound,
-  Wallet,
   X,
 } from "@lucide/vue";
 import CreateExternalModal from "./components/CreateExternalModal.vue";
@@ -41,6 +40,7 @@ import { createVatQuarterClosingJournal } from "./overviewData.mjs";
 import { isInFiscalYear } from "./fiscalYear.mjs";
 import { eligibleInvoiceAccounts, eligibleSalesAccounts } from "./salesAccounts.mjs";
 import { maxEmailAttachmentBytes, maxEmailAttachments } from "./invoiceAttachments.mjs";
+import { invoiceEmailMessage, invoiceReminderMessage, updateInvoiceAttachmentMessage } from "./invoiceEmail.mjs";
 
 const route = useRoute();
 const router = useRouter();
@@ -142,6 +142,10 @@ const emailRecipient = ref("");
 const emailSubject = ref("");
 const emailMessage = ref("");
 const emailAttachments = ref([]);
+let emailAttachmentChanges = null;
+const emailReminderAmount = ref(null);
+const emailReminderLoading = ref(false);
+let emailOpenVersion = 0;
 const emailReconstructionConfirmed = ref(false);
 const emailError = ref("");
 const emailOutcomeUnknown = ref(false);
@@ -885,22 +889,60 @@ async function removeProduct(product) {
   notify("Product of dienst verwijderd.");
 }
 
-function openEmail(invoice) {
+async function openEmail(invoice) {
   if (invoice.isPlatformBooking) {
     notify("Een interne platformboeking kan niet per e-mail worden verzonden.");
     return;
   }
+  if (companyDetailsLoading.value) {
+    notify("De bedrijfsgegevens worden nog geladen. Probeer het zo opnieuw.");
+    return;
+  }
+  if (companyDetailsLoadError.value) {
+    notify(`De bedrijfsgegevens konden niet worden geladen: ${companyDetailsLoadError.value}`);
+    return;
+  }
   emailInvoice.value = invoice;
   emailRecipient.value = invoice.email ?? "";
-  const company = companyDetails.value.bedrijfsnaam || "Bedrijfsnaam";
-  emailSubject.value = `${invoice.isReconstructed ? "Gereconstrueerde factuur" : "Factuur"} ${invoice.number} van ${company}`.replace(/[\r\n]/g, " ");
-  emailMessage.value = invoice.isReconstructed
-    ? `Beste ${invoice.customer},\n\nIn de bijlage vindt u een gereconstrueerd overzicht. Dit is geen originele factuur.\n\nMet vriendelijke groet,\n${company}`
-    : `Beste ${invoice.customer},\n\nIn de bijlage vindt u factuur ${invoice.number}.\n\nMet vriendelijke groet,\n${company}`;
-  emailReconstructionConfirmed.value = false;
   emailAttachments.value = [];
+  emailAttachmentChanges = null;
+  emailReminderAmount.value = null;
+  emailReminderLoading.value = invoice.status === "Te laat";
+  const version = ++emailOpenVersion;
+  const company = companyDetails.value.bedrijfsnaam || "Bedrijfsnaam";
+  const signature = companyDetails.value.contactpersoon?.trim() || company;
+  emailSubject.value = `${invoice.status === "Te laat" ? "Herinnering factuur" : invoice.isReconstructed ? "Gereconstrueerde factuur" : "Factuur"} ${invoice.number} van ${company}`.replace(/[\r\n]/g, " ");
+  emailMessage.value = invoiceEmailMessage(invoice, signature);
+  if (emailReminderLoading.value) emailMessage.value = "";
+
+  emailReconstructionConfirmed.value = false;
   emailError.value = "";
   emailOutcomeUnknown.value = false;
+  if (emailReminderLoading.value) {
+    try {
+      if (!Number.isSafeInteger(Number(invoice.id)) || Number(invoice.id) < 1) {
+        throw new Error("Deze factuur is niet in de database opgeslagen.");
+      }
+      const settlement = await getInvoiceSettlements("verkoop", invoice.id);
+      if (version !== emailOpenVersion || emailInvoice.value !== invoice) return;
+      const amount = Number(settlement.openstaand);
+      if (settlement.openstaand == null || !Number.isSafeInteger(Math.round(amount * 100)) || amount <= 0) {
+        throw new Error("Er staat geen positief bedrag meer open voor deze factuur.");
+      }
+      emailMessage.value = invoiceReminderMessage(invoice, {
+        date: shortDate(invoice.dateIso),
+        amount: money(amount),
+        signature,
+      });
+      emailReminderAmount.value = amount;
+    } catch (error) {
+      if (version === emailOpenVersion && emailInvoice.value === invoice) {
+        emailError.value = `Herinnering kon niet worden gemaakt: ${error.message}`;
+      }
+    } finally {
+      if (version === emailOpenVersion && emailInvoice.value === invoice) emailReminderLoading.value = false;
+    }
+  }
 }
 
 function updateInvoiceEmail() {
@@ -913,6 +955,8 @@ function updateInvoiceEmail() {
 function addEmailAttachments(event) {
   const files = [...event.target.files];
   event.target.value = "";
+  if (!files.length) return;
+  const hadAttachments = emailAttachments.value.length > 0;
   const combined = [...emailAttachments.value, ...files];
   if (combined.length > maxEmailAttachments) {
     emailError.value = `Selecteer maximaal ${maxEmailAttachments} extra bijlagen.`;
@@ -920,8 +964,25 @@ function addEmailAttachments(event) {
     emailError.value = "De extra bijlagen mogen samen maximaal 25 MB zijn.";
   } else {
     emailAttachments.value = combined;
+    updateEmailAttachmentText(hadAttachments);
     emailError.value = "";
   }
+}
+
+function removeEmailAttachment(index) {
+  const hadAttachments = emailAttachments.value.length > 0;
+  emailAttachments.value.splice(index, 1);
+  updateEmailAttachmentText(hadAttachments);
+}
+
+function updateEmailAttachmentText(hadAttachments) {
+  const hasAttachments = emailAttachments.value.length > 0;
+  if (hadAttachments === hasAttachments || !emailInvoice.value) return;
+  const result = updateInvoiceAttachmentMessage(
+    emailMessage.value, emailInvoice.value, hasAttachments, emailAttachmentChanges,
+  );
+  emailMessage.value = result.message;
+  emailAttachmentChanges = result.changes;
 }
 
 function attachmentData(file) {
@@ -943,6 +1004,7 @@ function attachmentData(file) {
 async function sendInvoice() {
   const invoice = emailInvoice.value;
   if (!invoice || emailSending.value || emailOutcomeUnknown.value) return;
+  if (invoice.status === "Te laat" && (emailReminderLoading.value || emailReminderAmount.value === null)) return;
   emailError.value = "";
   if (!emailRecipient.value.trim() || !emailSubject.value.trim() || !emailMessage.value.trim()) {
     emailError.value = "Vul de ontvanger, het onderwerp en het bericht in.";
@@ -958,6 +1020,7 @@ async function sendInvoice() {
   }
 
   emailSending.value = true;
+  const isReminder = invoice.status === "Te laat";
   let verzendingGestart = false;
   try {
     if (fiscalYearSyncError.value) throw new Error(fiscalYearSyncError.value);
@@ -966,7 +1029,7 @@ async function sendInvoice() {
     const pdfResponse = await fetch(`/api/facturen/${invoice.id}/mail-pdf`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ bevestig_reconstructie: emailReconstructionConfirmed.value }),
+      body: JSON.stringify({ bevestig_reconstructie: emailReconstructionConfirmed.value, herinnering: isReminder }),
     });
     if (!pdfResponse.ok) {
       const body = await pdfResponse.json().catch(() => ({}));
@@ -998,6 +1061,7 @@ async function sendInvoice() {
         pdf_hash: pdfHash,
         pdf_datum: pdfDatum,
         bijlagen,
+        ...(isReminder ? { herinnering: true, herinnering_openstaand_cent: Math.round(emailReminderAmount.value * 100) } : {}),
       }),
     });
     if (Number(result.id) !== Number(invoice.id) || typeof result.status !== "string" ||
@@ -3082,6 +3146,7 @@ async function updateCompanyDetails(details) {
     body: JSON.stringify(details),
   });
   companyDetails.value = saved;
+  companyDetailsLoadError.value = "";
   notify("Bedrijfsgegevens opgeslagen.");
   return saved;
 }
@@ -3551,7 +3616,10 @@ provide("bookkeeping", {
   emailSubject,
   emailMessage,
   emailAttachments,
+  emailReminderAmount,
+  emailReminderLoading,
   addEmailAttachments,
+  removeEmailAttachment,
   emailReconstructionConfirmed,
   emailError,
   emailOutcomeUnknown,
@@ -3701,7 +3769,12 @@ provide("bookkeeping", {
         @click.prevent="navigate('Overzicht')">
         <span
           class="brand-mark text-(--color-surface) flex h-9 w-9 items-center justify-center rounded-xl">
-          <Wallet :size="19" :stroke-width="1.8" />
+          <img
+            src="/houdboek-logo.svg"
+            alt=""
+            class="h-9 w-9 rounded-xl"
+            aria-hidden="true"
+          />
         </span>
         <span class="text-3xl font-semibold tracking-[-0.7px]"
           >HoudBoek<span class="text-(--color-surface)">!</span></span
@@ -3810,7 +3883,7 @@ provide("bookkeeping", {
     <button
       v-if="transactionsReturnTarget"
       type="button"
-      class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) hover:bg-(--color-hover) fixed right-5 top-20 z-60 flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium shadow-md"
+      class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) hover:bg-(--color-hover) z-60 fixed right-5 top-20 flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium shadow-md"
       @click="returnToTransactions(transactionsReturnTarget.destination)">
       <ArrowLeft :size="14" />
       Terug naar transacties
@@ -3853,7 +3926,7 @@ provide("bookkeeping", {
       @saved="handleProductSaved" />
     <div
       v-if="accountRoleSettingsLoadError || fiscalYearSyncError"
-      class="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4"
+      class="z-100 fixed inset-0 flex items-center justify-center bg-black/60 p-4"
       role="alert">
       <div class="w-full max-w-lg rounded-xl bg-white p-6 text-slate-900">
         <h2 class="text-lg font-semibold">Boekjaar niet beschikbaar</h2>

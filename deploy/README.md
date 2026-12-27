@@ -49,8 +49,8 @@ Standaard accepteert de verzendroute browserverzoeken van
 `http://localhost:5173`, `http://127.0.0.1:5173` en
 `https://192.168.178.10`. Voor andere webadressen stel je op de API
 `MAIL_ALLOWED_ORIGINS` in als een kommagescheiden lijst van volledige origins.
-Gebruik geen wildcard. Voor de PDF zijn de DejaVu Sans-lettertypen onder
-`/usr/share/fonts/truetype/dejavu/` nodig.
+Gebruik geen wildcard. Voor factuur-PDF's en het afdrukvoorbeeld wordt het
+meegeleverde, onder de SIL Open Font License beschikbare EB Garamond gebruikt.
 
 Een concept wordt pas openstaand nadat de SMTP-server de e-mail accepteert;
 acceptatie garandeert geen aflevering. Bij een onbekende verzenduitkomst:
@@ -62,10 +62,23 @@ of de gebruiker kan deze annuleren. Als de factuurgegevens tussentijds
 veranderen, wordt verzending afgebroken en is een nieuwe download nodig.
 Per e-mail kunnen maximaal 100 extra bestanden van samen 25 MB worden
 toegevoegd, naast de factuur-PDF. De SMTP-provider kan een lagere limiet
-hanteren, mede door de codering van bijlagen.
+hanteren, mede door de codering van bijlagen. Het mailvenster vermeldt een
+kostenoverzicht wanneer extra bestanden zijn toegevoegd, zonder andere eigen
+wijzigingen in het bericht te overschrijven.
+Het ingestelde bedrijfslogo verschijnt klein onder de e-mailtekst en is een
+link naar de ingestelde bedrijfswebsite. Zonder website wordt het logo zonder
+link geplaatst; zonder logo blijft de e-mail platte tekst. De website wordt
+bij een tekstweergave ook als tekst vermeld. De standaardondertekening gebruikt
+de contactpersoon uit de bedrijfsinstellingen, of de bedrijfsnaam als er geen
+contactpersoon is ingesteld.
 Gereconstrueerde facturen zijn uitsluitend na expliciete bevestiging te
 verzenden en de PDF vermeldt dat het niet de originele factuur is.
 Interne platformboekingen kunnen niet worden verzonden.
+Bij een te late factuur opent het mailvenster een herinnering met het
+actuele openstaande bedrag, na eventuele gedeeltelijke afboekingen. Als dat
+bedrag vóór verzending verandert, moet de herinnering opnieuw worden geopend.
+De PDF wordt opnieuw gemaakt met de kop HERINNERING; eerder meegestuurde extra
+bijlagen worden niet bewaard en moeten opnieuw worden geselecteerd.
 
 ## Database synchroniseren
 

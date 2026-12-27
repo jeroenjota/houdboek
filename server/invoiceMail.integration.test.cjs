@@ -86,12 +86,16 @@ test("factuurmail via lokale SMTP met status, PDF en foutafhandeling", {
 
     await connection.query(`CREATE DATABASE \`${database}\``);
     created = true;
-    for (const table of ["facturen", "factuurregels", "externen", "bedrijfsgegevens", "platformtourboekingen"]) {
+    for (const table of ["facturen", "factuurregels", "externen", "bedrijfsgegevens", "platformtourboekingen", "journaalposten", "factuurjournaalafboekingen"]) {
       await connection.query(`CREATE TABLE \`${database}\`.\`${table}\` LIKE \`${source}\`.\`${table}\``);
     }
     await connection.query(`USE \`${database}\``);
     await connection.query("INSERT INTO externen (id,code,naam,relatietype,emailadres) VALUES (1,'K','Testklant','klant','klant@example.test')");
-    await connection.query("INSERT INTO bedrijfsgegevens (id,bedrijfsnaam,iban) VALUES (1,'Testbedrijf','NL00BANK0123456789')");
+    const logo = await require("sharp")({ create: { width: 160, height: 400, channels: 3, background: "#4d70e6" } }).webp().toBuffer();
+    await connection.query(
+      "INSERT INTO bedrijfsgegevens (id,bedrijfsnaam,iban,website,bedrijfslogo) VALUES (1,'Testbedrijf','NL00BANK0123456789',?,?)",
+      ["www.example.test", `data:image/webp;base64,${logo.toString("base64")}`],
+    );
     await connection.query(`INSERT INTO facturen
       (id,factuurnummer,klant_id,factuurdatum,vervaldatum,status,subtotaal,btw_totaal,totaal,gereconstrueerd)
       VALUES (1,'26-001',1,'2026-01-01','2026-01-31','draft',100,21,121,0),
@@ -136,7 +140,7 @@ test("factuurmail via lokale SMTP met status, PDF en foutafhandeling", {
       const response = await fetch(`http://127.0.0.1:${port}/api/facturen/${id}/mail-pdf`, {
         method: "POST",
         headers: { "content-type": "application/json", Origin: origin },
-        body: JSON.stringify({ bevestig_reconstructie: data.bevestig_reconstructie }),
+        body: JSON.stringify({ bevestig_reconstructie: data.bevestig_reconstructie, herinnering: data.herinnering }),
       });
       if (!response.ok) return { status: response.status, body: await response.json() };
       return {
@@ -193,6 +197,24 @@ test("factuurmail via lokale SMTP met status, PDF en foutafhandeling", {
     assert.match(received[0], /filename=gegevens\.csv/);
     assert.match(received[0], /ZXh0cmEgdGVzdGluaG91ZA==/);
     assert.match(received[0], /YSxiCjEsMg==/);
+    assert.match(received[0], /Content-ID: <houdboek-bedrijfslogo>/);
+    assert.match(received[0], /https:\/\/www\.example\.test\//);
+    assert.match(received[0].replace(/=\r\n/g, ""), /href=3D"https:\/\/www\.example\.test\//);
+    assert.match(received[0].replace(/=\r\n/g, ""), /src=3D"cid:houdboek-bedrijfslogo"/);
+    const embeddedLogo = received[0].match(/Content-Type: image\/png[\s\S]*?\r\n\r\n([A-Za-z0-9+/\r\n=]+)\r\n--/);
+    assert.ok(embeddedLogo);
+    const embeddedLogoBytes = Buffer.from(embeddedLogo[1].replace(/\s/g, ""), "base64");
+    assert.deepEqual(embeddedLogoBytes.subarray(0, 8), Buffer.from("89504e470d0a1a0a", "hex"));
+    const logoMetadata = await require("sharp")(embeddedLogoBytes).metadata();
+    assert.ok(logoMetadata.width <= 120 && logoMetadata.height <= 60);
+
+    await connection.query("UPDATE bedrijfsgegevens SET website = 'javascript://example.test' WHERE id = 1");
+    const badWebsite = await send(6);
+    assert.equal(badWebsite.status, 422);
+    assert.equal(badWebsite.body.verzenduitkomst_onzeker, false);
+    assert.match(badWebsite.body.fout, /bedrijfswebsite is ongeldig/);
+    assert.equal(received.length, 1);
+    await connection.query("UPDATE bedrijfsgegevens SET website = 'www.example.test' WHERE id = 1");
 
     const stale = await prepare(6);
     await connection.query("UPDATE factuurregels SET omschrijving = 'Aangepast' WHERE factuur_id = 6");
@@ -256,6 +278,43 @@ test("factuurmail via lokale SMTP met status, PDF en foutafhandeling", {
     assert.match(failedUpdate.body.fout, /geaccepteerd/);
     assert.equal((await status(5)).status, "draft");
     await connection.query("DROP TRIGGER blokkeer_test");
+
+    await connection.query("INSERT INTO journaalposten (id,boekdatum,boeknummer,omschrijving) VALUES (1,'2026-02-01','BETALING','Deelbetaling')");
+    await connection.query("INSERT INTO factuurjournaalafboekingen (factuur_id,journaalpost_id,journaalregel_nummer,bedrag) VALUES (1,1,1,30)");
+    const reminderPayload = { ...payload, herinnering: true };
+    const reminder = await prepare(1, reminderPayload);
+    const reminderText = require("node:child_process").spawnSync("pdftotext", ["-layout", "-", "-"], {
+      input: reminder.pdf, encoding: "utf8",
+    });
+    if (!reminderText.error) {
+      assert.equal(reminderText.status, 0, reminderText.stderr);
+      assert.match(reminderText.stdout, /^\s*HERINNERING\s*$/m);
+      assert.match(reminderText.stdout, /26-001/);
+    }
+    const beforeReminder = received.length;
+    const outdated = await sendPrepared(1, { ...reminderPayload, herinnering_openstaand_cent: 12100 }, reminder);
+    assert.equal(outdated.status, 409);
+    assert.match(outdated.body.fout, /openstaande bedrag is gewijzigd/);
+    assert.equal((await sendPrepared(1, { ...reminderPayload, herinnering_openstaand_cent: 0 }, reminder)).status, 400);
+    assert.equal((await sendPrepared(1, payload, reminder)).status, 409);
+    assert.equal(received.length, beforeReminder);
+    const reminderSent = await sendPrepared(1, {
+      ...reminderPayload, onderwerp: "Herinnering factuur 26-001", bericht: "Openstaand: € 91,00",
+      herinnering_openstaand_cent: 9100,
+      bijlagen: [{ naam: "kosten.txt", inhoud: Buffer.from("kosten").toString("base64") }],
+    }, reminder);
+    assert.equal(reminderSent.status, 200);
+    assert.equal(received.length, beforeReminder + 1);
+    assert.match(received.at(-1), /Herinnering factuur 26-001/);
+    assert.match(received.at(-1), /filename=kosten\.txt/);
+    assert.match(received.at(-1), /Content-ID: <houdboek-bedrijfslogo>/);
+    assert.match(received.at(-1), /https:\/\/www\.example\.test\//);
+    assert.match(received.at(-1).replace(/=\r\n/g, ""), /href=3D"https:\/\/www\.example\.test\//);
+    const reminderPdf = received.at(-1).match(/Content-Type: application\/pdf[\s\S]*?\r\n\r\n([A-Za-z0-9+/\r\n=]+)\r\n--/);
+    assert.ok(reminderPdf);
+    assert.deepEqual(Buffer.from(reminderPdf[1].replace(/\s/g, ""), "base64"), reminder.pdf);
+    assert.equal((await status(1)).status, "open");
+
     await connection.query("UPDATE bedrijfsgegevens SET bedrijfslogo = 'ongeldig' WHERE id = 1");
     const beforeInvalidLogo = received.length;
     assert.equal((await send(6)).status, 422);
