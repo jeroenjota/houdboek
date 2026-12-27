@@ -14,6 +14,9 @@ const {
   accountRoleSettings,
   companyDetails,
   openingBalancesAvailable,
+  externalBalances,
+  debtorOpenTotal,
+  creditorOpenTotal,
 } = inject("bookkeeping");
 
 const dateKey = (value) => String(value ?? "").slice(0, 10);
@@ -23,6 +26,18 @@ const euWhole = new Intl.NumberFormat("nl-NL", {
   maximumFractionDigits: 0,
 });
 const reportMoney = (value) => euWhole.format(Math.round(Number(value || 0)));
+const openDebtors = computed(() =>
+  externalBalances.value
+    .filter((party) => party.externalType === "klant" && party.balance > 0)
+    .sort((left, right) => left.naam.localeCompare(right.naam, "nl-NL")),
+);
+const openCreditors = computed(() =>
+  externalBalances.value
+    .filter(
+      (party) => party.externalType === "leverancier" && party.balance > 0,
+    )
+    .sort((left, right) => left.naam.localeCompare(right.naam, "nl-NL")),
+);
 
 const annualReport = computed(() => {
   const year = accountRoleSettings.value.fiscalYear;
@@ -302,12 +317,26 @@ async function requestVatQuarterClose() {
         </div>
       </div>
       <div class="annual-cover-footer mt-24 text-center text-sm text-slate-500">
-          <p class="mt-20 text-center text-4xl font-semibold">Jaarverslag</p>
-          <p class="mt-1 text-center text-2xl font-medium">{{ annualReport.year }}</p>
-    </div>
+        <p class="mt-20 text-center text-4xl font-semibold">Jaarverslag</p>
+        <p class="mt-1 text-center text-2xl font-medium">
+          {{ annualReport.year }}
+        </p>
+      </div>
     </div>
 
     <div class="annual-page px-8 py-8">
+      <header class="annual-page-header">
+        <img
+          v-if="companyDetails.bedrijfslogo"
+          :src="companyDetails.bedrijfslogo"
+          :alt="`Logo ${companyDetails.bedrijfsnaam || 'bedrijf'}`"
+          class="annual-page-logo" />
+        <span v-else class="annual-page-company">
+          {{ companyDetails.bedrijfsnaam || "Houdboek" }}
+        </span>
+        <span class="annual-page-title">JAARVERSLAG</span>
+        <span class="annual-page-year">{{ annualReport.year }}</span>
+      </header>
       <h3 class="mb-5 border-b border-slate-900 pb-2 text-3xl font-semibold">
         Balans
       </h3>
@@ -352,50 +381,144 @@ async function requestVatQuarterClose() {
             </tbody>
           </table>
         </div>
-        <div>
-          <h4 class="mb-3 text-lg font-semibold">PASSIVA</h4>
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="border-b border-slate-300">
-                <th class="py-1 text-left font-semibold"></th>
-                <th class="py-1 text-right font-semibold">
-                  01-01-{{ annualReport.year }}
-                </th>
-                <th class="py-1 text-right font-semibold">
-                  31-12-{{ annualReport.year }}
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="item in annualReport.liabilities"
-                :key="item.code"
-                class="border-b border-slate-100">
-                <td class="py-1 pr-3">{{ item.name }}</td>
-                <td class="py-1 text-right">{{ reportMoney(item.opening) }}</td>
-                <td class="py-1 text-right">{{ reportMoney(item.current) }}</td>
-              </tr>
-              <tr v-if="!annualReport.liabilities.length">
-                <td colspan="3" class="py-1 text-slate-500">
-                  Geen passiva gevonden
-                </td>
-              </tr>
-              <tr class="border-t border-slate-900 font-semibold">
-                <td class="py-3">Totaal passiva</td>
-                <td class="py-3 text-right">
-                  {{ reportMoney(annualReport.totalLiabilitiesOpening) }}
-                </td>
-                <td class="py-3 text-right">
-                  {{ reportMoney(annualReport.totalLiabilitiesCurrent) }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
       </div>
+      <div class="mt-5">
+        <h4 class="mb-2 text-lg font-semibold">Openstaande debiteuren</h4>
+        <table class="w-full text-sm">
+          <tbody>
+            <tr
+              v-for="party in openDebtors"
+              :key="party.key"
+              class="border-b border-slate-100">
+              <td class="py-1 pr-3">{{ party.naam }}</td>
+              <td class="py-1 text-right">{{ reportMoney(party.balance) }}</td>
+            </tr>
+            <tr v-if="!openingBalancesAvailable">
+              <td colspan="2" class="py-2 text-slate-500">
+                Openingsbalansen niet beschikbaar
+              </td>
+            </tr>
+            <tr v-else-if="!openDebtors.length">
+              <td colspan="2" class="py-2 text-slate-500">
+                Geen openstaande debiteuren
+              </td>
+            </tr>
+            <tr v-else class="border-t border-slate-900 font-semibold">
+              <td class="py-2">Totaal openstaand</td>
+              <td class="py-2 text-right">
+                {{
+                  debtorOpenTotal == null
+                    ? "—"
+                    : reportMoney(debtorOpenTotal)
+                }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <footer class="annual-page-footer"></footer>
+    </div>
+    <div class="annual-page px-8 py-8">
+      <header class="annual-page-header">
+        <img
+          v-if="companyDetails.bedrijfslogo"
+          :src="companyDetails.bedrijfslogo"
+          :alt="`Logo ${companyDetails.bedrijfsnaam || 'bedrijf'}`"
+          class="annual-page-logo" />
+        <span v-else class="annual-page-company">
+          {{ companyDetails.bedrijfsnaam || "Houdboek" }}
+        </span>
+        <span class="annual-page-title">JAARVERSLAG</span>
+        <span class="annual-page-year">{{ annualReport.year }}</span>
+      </header>
+      <h4 class="mb-3 text-lg font-semibold">PASSIVA</h4>
+      <table class="w-full text-sm">
+        <thead>
+          <tr class="border-b border-slate-300">
+            <th class="py-1 text-left font-semibold"></th>
+            <th class="py-1 text-right font-semibold">
+              01-01-{{ annualReport.year }}
+            </th>
+            <th class="py-1 text-right font-semibold">
+              31-12-{{ annualReport.year }}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="item in annualReport.liabilities"
+            :key="item.code"
+            class="border-b border-slate-100">
+            <td class="py-1 pr-3">{{ item.name }}</td>
+            <td class="py-1 text-right">{{ reportMoney(item.opening) }}</td>
+            <td class="py-1 text-right">{{ reportMoney(item.current) }}</td>
+          </tr>
+          <tr v-if="!annualReport.liabilities.length">
+            <td colspan="3" class="py-1 text-slate-500">
+              Geen passiva gevonden
+            </td>
+          </tr>
+          <tr class="border-t border-slate-900 font-semibold">
+            <td class="py-3">Totaal passiva</td>
+            <td class="py-3 text-right">
+              {{ reportMoney(annualReport.totalLiabilitiesOpening) }}
+            </td>
+            <td class="py-3 text-right">
+              {{ reportMoney(annualReport.totalLiabilitiesCurrent) }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="mt-5">
+        <h4 class="mb-2 text-lg font-semibold">Openstaande crediteuren</h4>
+        <table class="w-full text-sm">
+          <tbody>
+            <tr
+              v-for="party in openCreditors"
+              :key="party.key"
+              class="border-b border-slate-100">
+              <td class="py-1 pr-3">{{ party.naam }}</td>
+              <td class="py-1 text-right">{{ reportMoney(party.balance) }}</td>
+            </tr>
+            <tr v-if="!openingBalancesAvailable">
+              <td colspan="2" class="py-2 text-slate-500">
+                Openingsbalansen niet beschikbaar
+              </td>
+            </tr>
+            <tr v-else-if="!openCreditors.length">
+              <td colspan="2" class="py-2 text-slate-500">
+                Geen openstaande crediteuren
+              </td>
+            </tr>
+            <tr v-else class="border-t border-slate-900 font-semibold">
+              <td class="py-2">Totaal openstaand</td>
+              <td class="py-2 text-right">
+                {{
+                  creditorOpenTotal == null
+                    ? "—"
+                    : reportMoney(creditorOpenTotal)
+                }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <footer class="annual-page-footer"></footer>
     </div>
 
     <div class="annual-page px-8 py-8">
+      <header class="annual-page-header">
+        <img
+          v-if="companyDetails.bedrijfslogo"
+          :src="companyDetails.bedrijfslogo"
+          :alt="`Logo ${companyDetails.bedrijfsnaam || 'bedrijf'}`"
+          class="annual-page-logo" />
+        <span v-else class="annual-page-company">
+          {{ companyDetails.bedrijfsnaam || "Houdboek" }}
+        </span>
+        <span class="annual-page-title">JAARVERSLAG</span>
+        <span class="annual-page-year">{{ annualReport.year }}</span>
+      </header>
       <h3 class="mb-5 border-b border-slate-900 pb-2 text-3xl font-semibold">
         Winst en verlies
       </h3>
@@ -423,36 +546,50 @@ async function requestVatQuarterClose() {
             </tbody>
           </table>
         </div>
-        <div>
-          <h4 class="mb-3 text-xl font-semibold">INKOMSTEN</h4>
-          <table class="w-full text-sm">
-            <tbody>
-              <tr
-                v-for="item in annualReport.revenues"
-                :key="item.code"
-                class="border-b border-slate-100">
-                <td class="py-1 pr-3">{{ item.name }}</td>
-                <td class="py-1 text-right">{{ reportMoney(item.amount) }}</td>
-              </tr>
-              <tr v-if="!annualReport.revenues.length">
-                <td class="py-1 text-slate-500">Geen inkomsten gevonden</td>
-              </tr>
-              <tr class="border-t border-slate-900 font-semibold">
-                <td class="py-1">Totale inkomsten</td>
-                <td class="py-1 text-right">
-                  {{ reportMoney(annualReport.totalRevenue) }}
-                </td>
-              </tr>
-              <tr class="border-t-2 border-slate-900 text-lg font-semibold">
-                <td class="py-1">Winst</td>
-                <td class="py-1 text-right">
-                  {{ reportMoney(annualReport.result) }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
       </div>
+      <footer class="annual-page-footer"></footer>
+    </div>
+    <div class="annual-page px-8 py-8">
+      <header class="annual-page-header">
+        <img
+          v-if="companyDetails.bedrijfslogo"
+          :src="companyDetails.bedrijfslogo"
+          :alt="`Logo ${companyDetails.bedrijfsnaam || 'bedrijf'}`"
+          class="annual-page-logo" />
+        <span v-else class="annual-page-company">
+          {{ companyDetails.bedrijfsnaam || "Houdboek" }}
+        </span>
+        <span class="annual-page-title">JAARVERSLAG</span>
+        <span class="annual-page-year">{{ annualReport.year }}</span>
+      </header>
+      <h4 class="mb-3 text-xl font-semibold">INKOMSTEN</h4>
+      <table class="w-full text-sm">
+        <tbody>
+          <tr
+            v-for="item in annualReport.revenues"
+            :key="item.code"
+            class="border-b border-slate-100">
+            <td class="py-1 pr-3">{{ item.name }}</td>
+            <td class="py-1 text-right">{{ reportMoney(item.amount) }}</td>
+          </tr>
+          <tr v-if="!annualReport.revenues.length">
+            <td class="py-1 text-slate-500">Geen inkomsten gevonden</td>
+          </tr>
+          <tr class="border-t border-slate-900 font-semibold">
+            <td class="py-1">Totale inkomsten</td>
+            <td class="py-1 text-right">
+              {{ reportMoney(annualReport.totalRevenue) }}
+            </td>
+          </tr>
+          <tr class="border-t-2 border-slate-900 text-lg font-semibold">
+            <td class="py-1">Winst</td>
+            <td class="py-1 text-right">
+              {{ reportMoney(annualReport.result) }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <footer class="annual-page-footer"></footer>
     </div>
   </section>
 
