@@ -1363,6 +1363,12 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     assert.equal(afterChange.posting_description, "Dienst");
     assert.equal(Number(afterChange.debet), 242);
     assert.equal(Number(afterChange.credit), 242);
+    const reconstructedWithExternalAccount = {
+      ...changedReconstruction,
+      regels: [{ ...changedReconstruction.regels[0], rekeningcode: "CRED" }],
+    };
+    assert.equal((await request(`/facturen/${reconstructedId}`, "PATCH", reconstructedWithExternalAccount)).status, 200);
+    assert.equal((await request(`/facturen/${reconstructedId}`, "PATCH", changedReconstruction)).status, 200);
 
     const platformBooking = {
       factuurnummer: "26-002",

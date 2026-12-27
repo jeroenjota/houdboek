@@ -8,6 +8,7 @@ import { nextInvoiceNumber } from "../src/invoiceNumber.mjs";
 import { referenceCandidates, sameFinancialJournalLines } from "./sourceLinks.js";
 import { calculateFiscalYearClosing, FiscalYearClosingError } from "./fiscalYearClosing.js";
 import { eligibleInvoiceAccounts, eligibleSalesAccounts } from "../src/salesAccounts.mjs";
+import { matchesInvoicePosting } from "../src/invoiceAmounts.mjs";
 
 const app = express();
 app.use(cors());
@@ -4444,14 +4445,45 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
         throw new InvoicePostingError("De oorspronkelijke journaalpost ontbreekt.");
       }
       const [[originalPosting]] = await connection.query(
-        "SELECT boeknummer, omschrijving FROM journaalposten WHERE id = ? FOR UPDATE",
+        "SELECT boeknummer, omschrijving, referentie FROM journaalposten WHERE id = ? FOR UPDATE",
         [linkedPostingId],
       );
       if (!originalPosting) throw new InvoicePostingError("De oorspronkelijke journaalpost ontbreekt.");
       const [originalLines] = await connection.query(
-        "SELECT externe_id, debet_bedrag, credit_bedrag FROM journaalregels WHERE journaalpost_id = ? FOR UPDATE",
+        `SELECT gr.rekeningcode, jr.externe_id, jr.debet_bedrag, jr.credit_bedrag,
+                jr.btw_percentage, jr.btw_bedrag, jr.omschrijving
+         FROM journaalregels jr JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+         WHERE jr.journaalpost_id = ? ORDER BY jr.regelnummer FOR UPDATE`,
         [linkedPostingId],
       );
+      const [originalInvoiceLines] = await connection.query(
+        `SELECT gr.rekeningcode, fr.netto_bedrag, fr.btw_percentage, fr.btw_bedrag
+         FROM factuurregels fr JOIN grootboekrekeningen gr ON gr.id = fr.grootboekrekening_id
+         WHERE fr.factuur_id = ? ORDER BY fr.regelnummer`,
+        [id],
+      );
+      const generatedPosting = matchesInvoicePosting({
+        number: existingInvoice.factuurnummer,
+        customerId: existingInvoice.klant_id,
+        amount: existingInvoice.totaal,
+        lines: originalInvoiceLines.map((line) => ({
+          account: line.rekeningcode,
+          netAmount: line.netto_bedrag,
+          vatRate: line.btw_percentage,
+          vatAmount: line.btw_bedrag,
+        })),
+      }, {
+        reference: originalPosting.referentie,
+        lines: originalLines.map((line) => ({
+          account: line.rekeningcode,
+          externalId: line.externe_id,
+          debit: line.debet_bedrag,
+          credit: line.credit_bedrag,
+          vatRate: line.btw_percentage,
+          vatAmount: line.btw_bedrag,
+          description: line.omschrijving,
+        })),
+      });
       const cents = (value) => Math.round(Number(value) * 100);
       const originalTotal = cents(existingInvoices[0].totaal);
       const isCredit = originalTotal < 0;
@@ -4466,13 +4498,13 @@ app.patch("/api/facturen/:id", asyncRoute(async (req, res) => {
         (sum, line) => sum + cents(line[isCredit ? "debet_bedrag" : "credit_bedrag"]),
         0,
       );
-      if (!Number.isSafeInteger(originalTotal) || originalTotal === 0 ||
+      if (!generatedPosting && (!Number.isSafeInteger(originalTotal) || originalTotal === 0 ||
           externalLines.length !== 1 ||
           receivableAmount !== Math.abs(originalTotal) ||
           originalLines.some((line) => cents(line.debet_bedrag) < 0 || cents(line.credit_bedrag) < 0 ||
             (cents(line.debet_bedrag) > 0 && cents(line.credit_bedrag) > 0) ||
             (line.externe_id && line !== externalLines[0])) ||
-          counterpartAmount !== Math.abs(originalTotal)) {
+          counterpartAmount !== Math.abs(originalTotal))) {
         await connection.rollback();
         return res.status(409).json({
           fout: "De oorspronkelijke journaalpost bevat meer dan deze factuur of sluit niet aan op het factuurtotaal. Financieel aanpassen is daarom niet veilig.",

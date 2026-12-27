@@ -31,7 +31,7 @@ import CreateLedgerAccountModal from "./components/CreateLedgerAccountModal.vue"
 import InvoiceEmailModal from "./components/InvoiceEmailModal.vue";
 import ProductDienstModal from "./components/ProductDienstModal.vue";
 import { calculateSplitJournalVat } from "./journalVat.js";
-import { calculateInvoiceLineAmounts } from "./invoiceAmounts.mjs";
+import { calculateInvoiceLineAmounts, matchesInvoicePosting } from "./invoiceAmounts.mjs";
 import { nextInvoiceNumber as calculateNextInvoiceNumber } from "./invoiceNumber.mjs";
 import { invoiceDueDate } from "./invoiceDueDate.mjs";
 import { invoiceDisplayStatus } from "./invoiceStatus.mjs";
@@ -3326,7 +3326,15 @@ onMounted(async () => {
     }
 
     for (const invoice of invoices.value) {
-      if (invoice.isReconstructed) continue;
+      if (invoice.isReconstructed) {
+        const posting = ledgerEntries.value.find(
+          (entry) => Number(entry.id) === Number(invoice.journalEntryId),
+        );
+        if (posting && matchesInvoicePosting(invoice, posting)) {
+          posting.salesInvoiceForVat = true;
+        }
+        continue;
+      }
       const postingNumber = `VF-${invoice.number}`;
       const existingPosting = ledgerEntries.value.find((entry) =>
         invoice.journalEntryId

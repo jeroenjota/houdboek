@@ -133,6 +133,15 @@ test("classificeert btw op verkoopfacturen met kosten- en balansrekeningen als v
         ],
       },
       {
+        date: "2026-01-16",
+        entryMode: "journal",
+        salesInvoiceForVat: true,
+        lines: [
+          { account: "TOUR", credit: 10, vatRate: 9, vatAmount: 0.9 },
+          { account: "BTWX", credit: 0.9 },
+        ],
+      },
+      {
         date: "2026-02-01",
         entryMode: "journal",
         lines: [
@@ -144,9 +153,10 @@ test("classificeert btw op verkoopfacturen met kosten- en balansrekeningen als v
   });
   assert.deepEqual([
     data.vatReport.salesHighBase, data.vatReport.salesHighVat,
+    data.vatReport.salesLowBase, data.vatReport.salesLowVat,
     data.vatReport.recoverableVat, data.vatReport.netVat,
     data.vatReport.reconciliationDifference,
-  ], [80, 16.8, 4.2, 12.6, 0]);
+  ], [80, 16.8, 10, 0.9, 4.2, 13.5, 0]);
 });
 
 test("berekent omzet, maanduitgaven, open facturen en btw uit boekingen", async () => {

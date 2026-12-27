@@ -9,11 +9,23 @@ ssh_options=(-o BatchMode=yes -o StrictHostKeyChecking=yes)
 helper="$root/scripts/database-sync-helper.sh"
 
 case "${1:-}" in
-  naar-productie) destination=production; label=PRODUCTIE ;;
-  naar-development) destination=development; label=DEVELOPMENT ;;
-  *) echo "Gebruik: bash scripts/sync-piserver-database.sh {naar-productie|naar-development}" >&2; exit 1 ;;
+  naar-productie)
+    destination=production
+    label=PRODUCTIE
+    ;;
+  naar-development)
+    destination=development
+    label=DEVELOPMENT
+    ;;
+  *)
+    echo "Gebruik: bash scripts/sync-piserver-database.sh {naar-productie|naar-development}" >&2
+    exit 1
+    ;;
 esac
-if (( $# != 1 )); then echo "Geef precies één richting op." >&2; exit 1; fi
+if (($# != 1)); then
+  echo "Geef precies één richting op." >&2
+  exit 1
+fi
 
 echo "De volledige database van $label wordt vervangen."
 echo "Stop eerst de ontwikkel-API en alle andere schrijvers op beide databases."
@@ -26,8 +38,11 @@ fi
 
 mkdir -p -- "$HOME/.cache/houdboek"
 chmod 700 -- "$HOME/.cache/houdboek"
-exec 9>"$HOME/.cache/houdboek/database-sync.lock"
-if ! flock -n 9; then echo "Een databasesynchronisatie is al actief." >&2; exit 1; fi
+exec 9> "$HOME/.cache/houdboek/database-sync.lock"
+if ! flock -n 9; then
+  echo "Een databasesynchronisatie is al actief." >&2
+  exit 1
+fi
 
 work="$(mktemp -d)"
 remote_work=""
@@ -38,8 +53,8 @@ development_incomplete=0
 cleanup() {
   local status=$?
   trap - EXIT
-  if (( stopped )); then
-    if (( production_incomplete )); then
+  if ((stopped)); then
+    if ((production_incomplete)); then
       echo "Productie kan onvolledig zijn; de API blijft gestopt. Herstel eerst de back-up." >&2
     elif ! ssh "${ssh_options[@]}" -tt "$server" \
       'sudo systemctl start houdboek-api && curl --retry 5 --retry-connrefused --retry-delay 1 -fs http://127.0.0.1:3001/api/status > /dev/null' < /dev/tty; then
@@ -47,16 +62,16 @@ cleanup() {
       status=1
     fi
   fi
-  if (( development_incomplete )); then
+  if ((development_incomplete)); then
     echo "Development kan onvolledig zijn; herstel eerst de back-up voordat je de API start." >&2
   fi
-  if [[ -n "$remote_work" ]] &&
-     ! ssh "${ssh_options[@]}" "$server" "rm -f -- '$remote_work/helper.sh' '$remote_work/source.sql' && rmdir -- '$remote_work'"; then
+  if [[ -n "$remote_work" ]] \
+    && ! ssh "${ssh_options[@]}" "$server" "rm -f -- '$remote_work/helper.sh' '$remote_work/source.sql' && rmdir -- '$remote_work'"; then
     echo "De tijdelijke map op productie kon niet worden verwijderd: $remote_work" >&2
     status=1
   fi
-  if (( locked )); then
-    if (( production_incomplete )); then
+  if ((locked)); then
+    if ((production_incomplete)); then
       echo "De deployvergrendeling blijft staan tot na herstel van productie." >&2
     elif ! ssh "${ssh_options[@]}" "$server" "rmdir '$app_root/.deploy-lock'"; then
       echo "De deployvergrendeling kon niet worden verwijderd." >&2
@@ -65,7 +80,7 @@ cleanup() {
   fi
   rm -f -- "$work/source.sql"
   rmdir -- "$work"
-  if (( status == 0 )); then echo "Database naar $label overgezet."; fi
+  if ((status == 0)); then echo "Database naar $label overgezet."; fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -102,8 +117,11 @@ case "$state" in
     ssh "${ssh_options[@]}" -tt "$server" 'sudo systemctl stop houdboek-api' < /dev/tty
     stopped=1
     ;;
-  inactive|failed) ;;
-  *) echo "Onverwachte status van productie-API: $state" >&2; exit 1 ;;
+  inactive | failed) ;;
+  *)
+    echo "Onverwachte status van productie-API: $state" >&2
+    exit 1
+    ;;
 esac
 
 if [[ "$destination" == production ]]; then
