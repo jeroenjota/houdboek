@@ -7,8 +7,12 @@ const {
   money,
   sendInvoice,
   emailRecipient,
+  emailSubject,
+  emailMessage,
+  emailReconstructionConfirmed,
+  emailError,
+  emailOutcomeUnknown,
   emailSending,
-  companyDetails,
 } = inject("bookkeeping");
 </script>
 
@@ -17,7 +21,7 @@ const {
   <div
     v-if="emailInvoice"
     class="modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4"
-    @click.self="emailInvoice = null">
+    @click.self="!emailSending && (emailInvoice = null)">
     <section
       class="modal-card max-w-115 bg-(--color-backdrop) max-h-[calc(100dvh-2rem)] w-full overflow-y-auto rounded-2xl p-6 shadow-2xl"
       role="dialog"
@@ -53,24 +57,25 @@ const {
             v-model="emailRecipient"
             required
             type="email"
-            :disabled="emailSending"
+            :disabled="emailSending || emailOutcomeUnknown"
             class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
             placeholder="klant@bedrijf.nl"
         /></label>
-        <div
-          class="bg-(--color-input-bg) text-(--color-primary) border-(--color-border) rounded-lg border p-3.5">
-          <p class="text-xs font-semibold">
-            Voorbeeld e-mail
-          </p>
-          <p class="mt-2 text-xs">
-            Onderwerp: Factuur {{ emailInvoice.number }} van
-            {{ companyDetails.bedrijfsnaam || "Bedrijfsnaam" }}
-          </p>
-          <p class="mt-1 text-xs leading-relaxed">
-            In deze demo wordt geen e-mail verstuurd. Na bevestigen krijgt de
-            factuur de status ‘Openstaand’.
-          </p>
-        </div>
+        <label class="form-label">Onderwerp
+          <input v-model="emailSubject" required maxlength="200" :disabled="emailSending || emailOutcomeUnknown"
+            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)" />
+        </label>
+        <label class="form-label">Bericht
+          <textarea v-model="emailMessage" required maxlength="10000" rows="7"
+            :disabled="emailSending || emailOutcomeUnknown"
+            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"></textarea>
+        </label>
+        <p class="text-xs">De factuur wordt als PDF-bijlage verzonden. Een concept wordt na acceptatie door de SMTP-server openstaand.</p>
+        <label v-if="emailInvoice.isReconstructed" class="flex items-start gap-2 text-xs">
+          <input v-model="emailReconstructionConfirmed" type="checkbox" required :disabled="emailSending || emailOutcomeUnknown" />
+          Ik begrijp dat dit een gereconstrueerd overzicht is en geen originele factuur.
+        </label>
+        <p v-if="emailError" role="alert" class="text-sm text-red-600">{{ emailError }}</p>
         <div class="border-(--color-border) flex justify-end gap-2 border-t pt-4">
           <button
             type="button"
@@ -82,9 +87,9 @@ const {
           <button
             type="submit"
             class="primary-button text-(--color-surface) flex h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold"
-            :disabled="emailSending">
+            :disabled="emailSending || emailOutcomeUnknown">
             <Mail :size="14" />
-            {{ emailSending ? "Opslaan..." : "Bevestig en zet openstaand" }}
+            {{ emailSending ? "Verzenden..." : "Factuur verzenden" }}
           </button>
         </div>
       </form>

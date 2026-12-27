@@ -40,6 +40,7 @@ import { applyLedgerVatDefault } from "./ledgerVatDefault.mjs";
 import { createVatQuarterClosingJournal } from "./overviewData.mjs";
 import { isInFiscalYear } from "./fiscalYear.mjs";
 import { eligibleInvoiceAccounts, eligibleSalesAccounts } from "./salesAccounts.mjs";
+import { maxEmailAttachmentBytes, maxEmailAttachments } from "./invoiceAttachments.mjs";
 
 const route = useRoute();
 const router = useRouter();
@@ -138,6 +139,12 @@ const journalForm = ref({
 });
 const emailInvoice = ref(null);
 const emailRecipient = ref("");
+const emailSubject = ref("");
+const emailMessage = ref("");
+const emailAttachments = ref([]);
+const emailReconstructionConfirmed = ref(false);
+const emailError = ref("");
+const emailOutcomeUnknown = ref(false);
 const emailSending = ref(false);
 const bankImportEntries = ref([]);
 const bankImportLoadError = ref("");
@@ -885,6 +892,15 @@ function openEmail(invoice) {
   }
   emailInvoice.value = invoice;
   emailRecipient.value = invoice.email ?? "";
+  const company = companyDetails.value.bedrijfsnaam || "Bedrijfsnaam";
+  emailSubject.value = `${invoice.isReconstructed ? "Gereconstrueerde factuur" : "Factuur"} ${invoice.number} van ${company}`.replace(/[\r\n]/g, " ");
+  emailMessage.value = invoice.isReconstructed
+    ? `Beste ${invoice.customer},\n\nIn de bijlage vindt u een gereconstrueerd overzicht. Dit is geen originele factuur.\n\nMet vriendelijke groet,\n${company}`
+    : `Beste ${invoice.customer},\n\nIn de bijlage vindt u factuur ${invoice.number}.\n\nMet vriendelijke groet,\n${company}`;
+  emailReconstructionConfirmed.value = false;
+  emailAttachments.value = [];
+  emailError.value = "";
+  emailOutcomeUnknown.value = false;
 }
 
 function updateInvoiceEmail() {
@@ -894,29 +910,111 @@ function updateInvoiceEmail() {
   invoiceForm.value.email = customer?.emailadres ?? "";
 }
 
+function addEmailAttachments(event) {
+  const files = [...event.target.files];
+  event.target.value = "";
+  const combined = [...emailAttachments.value, ...files];
+  if (combined.length > maxEmailAttachments) {
+    emailError.value = `Selecteer maximaal ${maxEmailAttachments} extra bijlagen.`;
+  } else if (combined.reduce((sum, file) => sum + file.size, 0) > maxEmailAttachmentBytes) {
+    emailError.value = "De extra bijlagen mogen samen maximaal 25 MB zijn.";
+  } else {
+    emailAttachments.value = combined;
+    emailError.value = "";
+  }
+}
+
+function attachmentData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string" || !reader.result.includes(",")) {
+        reject(new Error(`Bijlage ${file.name} kon niet worden gelezen.`));
+        return;
+      }
+      resolve({ naam: file.name, inhoud: reader.result.slice(reader.result.indexOf(",") + 1) });
+    };
+    reader.onerror = () => reject(new Error(`Bijlage ${file.name} kon niet worden gelezen.`));
+    reader.onabort = () => reject(new Error(`Lezen van bijlage ${file.name} is afgebroken.`));
+    reader.readAsDataURL(file);
+  });
+}
+
 async function sendInvoice() {
   const invoice = emailInvoice.value;
-  if (!invoice || !emailRecipient.value.trim() || emailSending.value) return;
+  if (!invoice || emailSending.value || emailOutcomeUnknown.value) return;
+  emailError.value = "";
+  if (!emailRecipient.value.trim() || !emailSubject.value.trim() || !emailMessage.value.trim()) {
+    emailError.value = "Vul de ontvanger, het onderwerp en het bericht in.";
+    return;
+  }
+  if (invoice.isReconstructed && !emailReconstructionConfirmed.value) {
+    emailError.value = "Bevestig dat je een gereconstrueerd overzicht wilt verzenden.";
+    return;
+  }
   if (!Number.isSafeInteger(Number(invoice.id)) || Number(invoice.id) < 1) {
-    notify(
-      "Deze factuur is niet in de database opgeslagen en kan niet worden verzonden.",
-    );
+    emailError.value = "Deze factuur is niet in de database opgeslagen en kan niet worden verzonden.";
     return;
   }
 
   emailSending.value = true;
+  let verzendingGestart = false;
   try {
-    await apiRequest(`/facturen/${invoice.id}/status`, {
-      method: "PATCH",
-      body: JSON.stringify({ status: "open" }),
+    if (fiscalYearSyncError.value) throw new Error(fiscalYearSyncError.value);
+    const bijlagen = [];
+    for (const file of emailAttachments.value) bijlagen.push(await attachmentData(file));
+    const pdfResponse = await fetch(`/api/facturen/${invoice.id}/mail-pdf`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bevestig_reconstructie: emailReconstructionConfirmed.value }),
     });
-    invoice.email = emailRecipient.value.trim();
-    invoice.statusCode = "open";
+    if (!pdfResponse.ok) {
+      const body = await pdfResponse.json().catch(() => ({}));
+      throw new Error(body.fout || "De factuur-PDF kon niet worden gedownload.");
+    }
+    const pdfHash = pdfResponse.headers.get("X-Factuur-Pdf-Hash");
+    const pdfDatum = pdfResponse.headers.get("X-Factuur-Pdf-Datum");
+    const pdf = await pdfResponse.blob();
+    if (!pdfHash || !pdfDatum || !pdf.size || pdf.type !== "application/pdf") {
+      throw new Error("De ontvangen factuur-PDF is ongeldig. De e-mail is niet verzonden.");
+    }
+    const url = URL.createObjectURL(pdf);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `factuur-${String(invoice.number).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100)}.pdf`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    verzendingGestart = true;
+    const result = await apiRequest(`/facturen/${invoice.id}/verzenden`, {
+      method: "POST",
+      body: JSON.stringify({
+        ontvanger: emailRecipient.value.trim(),
+        onderwerp: emailSubject.value.trim(),
+        bericht: emailMessage.value,
+        bevestig_reconstructie: emailReconstructionConfirmed.value,
+        pdf_hash: pdfHash,
+        pdf_datum: pdfDatum,
+        bijlagen,
+      }),
+    });
+    if (Number(result.id) !== Number(invoice.id) || typeof result.status !== "string" ||
+        result.ontvanger !== emailRecipient.value.trim()) {
+      const error = new Error("De verzenduitkomst is onbekend. Controleer eerst of de e-mail is aangekomen voordat je opnieuw verzendt.");
+      error.verzenduitkomstOnzeker = true;
+      throw error;
+    }
+    invoice.email = result.ontvanger;
+    invoice.statusCode = result.status;
     invoice.status = invoiceDisplayStatus(invoice.statusCode, invoice.dueIso);
-    notify(`Factuur ${invoice.number} is bevestigd en staat nu open.`);
+    notify(`De SMTP-server heeft factuur ${invoice.number} geaccepteerd.`);
     emailInvoice.value = null;
   } catch (error) {
-    notify(`Factuur verzenden mislukt: ${error.message}`);
+    emailOutcomeUnknown.value = verzendingGestart && (error.verzenduitkomstOnzeker === true || error instanceof TypeError);
+    emailError.value = emailOutcomeUnknown.value && !error.verzenduitkomstOnzeker
+      ? "De verbinding is verbroken. Controleer eerst of de e-mail is aangekomen voordat je opnieuw verzendt."
+      : !verzendingGestart && error instanceof TypeError
+        ? "De factuur-PDF kon niet worden gedownload. De e-mail is niet verzonden."
+        : error.message;
   } finally {
     emailSending.value = false;
   }
@@ -2573,7 +2671,13 @@ async function apiRequest(path, options = {}) {
     fiscalYearChangedElsewhere = true;
     fiscalYearSyncError.value = body.fout;
   }
-  if (!response.ok) throw new Error(body.fout || "API-verzoek mislukt.");
+  if (!response.ok) {
+    const error = new Error(body.fout || "API-verzoek mislukt.");
+    error.verzenduitkomstOnzeker = body.verzenduitkomst_onzeker === true ||
+      (path.endsWith("/verzenden") && response.status >= 500 &&
+        body.verzenduitkomst_onzeker !== false);
+    throw error;
+  }
   return body;
 }
 
@@ -3441,6 +3545,13 @@ provide("bookkeeping", {
   splitJournalDraft,
   emailInvoice,
   emailRecipient,
+  emailSubject,
+  emailMessage,
+  emailAttachments,
+  addEmailAttachments,
+  emailReconstructionConfirmed,
+  emailError,
+  emailOutcomeUnknown,
   emailSending,
   bankImportEntries,
   bankImportLoadError,

@@ -9,9 +9,26 @@ import { referenceCandidates, sameFinancialJournalLines } from "./sourceLinks.js
 import { calculateFiscalYearClosing, FiscalYearClosingError } from "./fiscalYearClosing.js";
 import { eligibleInvoiceAccounts, eligibleSalesAccounts } from "../src/salesAccounts.mjs";
 import { matchesInvoicePosting } from "../src/invoiceAmounts.mjs";
+import { createInvoicePdf } from "./invoicePdf.js";
+import { allowedMailOrigin, MailAttachmentError, MailConfigurationError, MailDeliveryError, parseMailAttachments, sendInvoiceMail, validRecipient } from "./invoiceMail.js";
 
 const app = express();
 app.use(cors());
+const invoiceMailJson = express.json({ limit: "34mb" });
+app.use("/api/facturen/:id/verzenden", (req, res, next) => {
+  if (!allowedMailOrigin(req.get("Origin"))) {
+    return res.status(403).json({ fout: "E-mail verzenden vanaf deze website is niet toegestaan." });
+  }
+  invoiceMailJson(req, res, (error) => {
+    if (error?.type === "entity.too.large") {
+      return res.status(413).json({ fout: "Het bericht met bijlagen is te groot.", verzenduitkomst_onzeker: false });
+    }
+    if (error?.type === "entity.parse.failed") {
+      return res.status(400).json({ fout: "Het bericht met bijlagen is ongeldig.", verzenduitkomst_onzeker: false });
+    }
+    next(error);
+  });
+});
 app.use(express.json({ limit: "2mb" }));
 
 const normalizeIban = (value) =>
@@ -4256,6 +4273,201 @@ app.patch("/api/facturen/:id/status", asyncRoute(async (req, res) => {
     throw error;
   } finally {
     connection.release();
+  }
+}));
+
+class InvoiceMailRequestError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function invoiceMailPdf(connection, id, confirmed, createdAt) {
+    const [[invoice]] = await connection.query(
+      `SELECT f.id, f.factuurnummer, f.klant_id, f.factuurdatum, f.vervaldatum,
+              f.status, f.betaaldatum, f.totaal, f.gereconstrueerd,
+              e.naam, e.adres1, e.adres2, e.postcode, e.plaats, e.land_code
+       FROM facturen f JOIN externen e ON e.id = f.klant_id
+       WHERE f.id = ? FOR UPDATE`,
+      [id],
+    );
+    if (!invoice) throw new InvoiceMailRequestError(404, "Factuur niet gevonden.");
+    if (await isPlatformTourBookingInvoice(connection, id)) {
+      throw new InvoiceMailRequestError(409, "Een interne platformboeking kan niet worden verzonden.");
+    }
+    if (invoice.status === "paid") {
+      throw new InvoiceMailRequestError(409, "Een betaalde factuur kan hier niet worden verzonden.");
+    }
+    if (invoice.gereconstrueerd && confirmed !== true) {
+      throw new InvoiceMailRequestError(400, "Bevestig dat je een gereconstrueerd overzicht wilt verzenden.");
+    }
+    const [[company]] = await connection.query(
+      `SELECT bedrijfsnaam, iban, kvk_nummer, btw_nummer, telefoon, emailadres,
+              straat, huisnummer, postcode, plaats, land, bedrijfslogo
+       FROM bedrijfsgegevens WHERE id = 1`,
+    );
+    if (!company?.bedrijfsnaam?.trim()) {
+      throw new InvoiceMailRequestError(400, "Vul eerst de bedrijfsnaam in bij Instellingen.");
+    }
+    const [rows] = await connection.query(
+      `SELECT omschrijving, aantal, eenheid, stukprijs, netto_bedrag, btw_percentage,
+              btw_bedrag, vermeld_bedrag
+       FROM factuurregels WHERE factuur_id = ? ORDER BY regelnummer`,
+      [id],
+    );
+    if (!rows.length) throw new InvoiceMailRequestError(409, "De factuur bevat geen factuurregels.");
+    const pdfInvoice = {
+      number: invoice.factuurnummer,
+      dateIso: String(invoice.factuurdatum).slice(0, 10),
+      dueIso: invoice.vervaldatum ? String(invoice.vervaldatum).slice(0, 10) : null,
+      isReconstructed: Boolean(invoice.gereconstrueerd),
+      statusCode: invoice.status,
+      paymentDate: invoice.betaaldatum ? String(invoice.betaaldatum).slice(0, 10) : null,
+      amount: invoice.totaal,
+      lines: rows.map((line) => ({
+        description: line.omschrijving,
+        quantity: line.aantal,
+        unit: line.eenheid,
+        unitPrice: line.stukprijs,
+        netAmount: line.netto_bedrag,
+        vatRate: line.btw_percentage,
+        vatAmount: line.btw_bedrag,
+        total: line.vermeld_bedrag ??
+          (line.netto_bedrag != null && line.btw_bedrag != null
+            ? Number(line.netto_bedrag) + Number(line.btw_bedrag) : null),
+      })),
+    };
+    let pdf;
+    try {
+      pdf = await createInvoicePdf({ invoice: pdfInvoice, customer: invoice, company, createdAt });
+    } catch (error) {
+      console.error("Factuur-PDF maken mislukt:", error.message);
+      throw new InvoiceMailRequestError(422, "De factuur-PDF kon niet worden gemaakt. Controleer het bedrijfslogo en de factuurgegevens.");
+    }
+    return { pdf, invoice };
+}
+
+app.post("/api/facturen/:id/mail-pdf", asyncRoute(async (req, res) => {
+  if (!allowedMailOrigin(req.get("Origin"))) {
+    return res.status(403).json({ fout: "E-mail verzenden vanaf deze website is niet toegestaan." });
+  }
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return res.status(400).json({ fout: "Ongeldige factuur." });
+  }
+  const connection = await pool.getConnection();
+  let transaction = false;
+  try {
+    await connection.beginTransaction();
+    transaction = true;
+    const createdAt = new Date();
+    const { pdf } = await invoiceMailPdf(connection, id, req.body?.bevestig_reconstructie, createdAt);
+    await connection.commit();
+    transaction = false;
+    res.set({
+      "Cache-Control": "no-store",
+      "Content-Type": "application/pdf",
+      "X-Factuur-Pdf-Hash": createHash("sha256").update(pdf).digest("hex"),
+      "X-Factuur-Pdf-Datum": createdAt.toISOString(),
+    }).send(pdf);
+  } catch (error) {
+    if (transaction) await connection.rollback();
+    if (error instanceof InvoiceMailRequestError) return res.status(error.status).json({ fout: error.message });
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+app.post("/api/facturen/:id/verzenden", asyncRoute(async (req, res) => {
+  const id = Number(req.params.id);
+  const { ontvanger, onderwerp, bericht, bevestig_reconstructie, pdf_hash, pdf_datum, bijlagen = [] } = req.body ?? {};
+  const createdAt = typeof pdf_datum === "string" ? new Date(pdf_datum) : new Date(NaN);
+  if (!Number.isSafeInteger(id) || id < 1 ||
+      typeof ontvanger !== "string" || !validRecipient(ontvanger.trim()) ||
+      typeof onderwerp !== "string" || !onderwerp.trim() || onderwerp.length > 200 || /[\r\n]/.test(onderwerp) ||
+      typeof bericht !== "string" || !bericht.trim() || bericht.length > 10000 ||
+      typeof pdf_hash !== "string" || !/^[a-f0-9]{64}$/.test(pdf_hash) ||
+      !Number.isFinite(createdAt.getTime()) || createdAt.toISOString() !== pdf_datum) {
+    return res.status(400).json({ fout: "Controleer het e-mailadres, onderwerp, bericht en de gedownloade PDF." });
+  }
+  let attachments;
+  try {
+    attachments = parseMailAttachments(bijlagen);
+  } catch (error) {
+    if (error instanceof MailAttachmentError) return res.status(400).json({ fout: error.message });
+    throw error;
+  }
+  const connection = await pool.getConnection();
+  const lockName = `houdboek-mail:${createHash("sha256").update(process.env.DB_NAME || "houdboek").digest("hex").slice(0, 24)}:${id}`;
+  let locked = false;
+  let transaction = false;
+  let accepted = false;
+  let destroyed = false;
+  try {
+    const [[lock]] = await connection.query("SELECT GET_LOCK(?, 0) AS verkregen", [lockName]);
+    if (Number(lock.verkregen) !== 1) {
+      throw new InvoiceMailRequestError(409, "Deze factuur wordt al verzonden. Wacht tot de verzending is afgerond.");
+    }
+    locked = true;
+    await connection.beginTransaction();
+    transaction = true;
+    const { pdf, invoice } = await invoiceMailPdf(connection, id, bevestig_reconstructie, createdAt);
+    if (createHash("sha256").update(pdf).digest("hex") !== pdf_hash) {
+      throw new InvoiceMailRequestError(409, "De factuurgegevens zijn gewijzigd. Download de nieuwe PDF en probeer opnieuw.");
+    }
+    await sendInvoiceMail({
+      recipient: ontvanger.trim(),
+      subject: onderwerp.trim(),
+      text: bericht,
+      pdf,
+      invoiceNumber: invoice.factuurnummer,
+      attachments,
+    });
+    accepted = true;
+    const status = ["draft", "sent"].includes(invoice.status) ? "open" : invoice.status;
+    await connection.execute(
+      "UPDATE facturen SET status = ?, ontvanger_email = ? WHERE id = ?",
+      [status, ontvanger.trim(), id],
+    );
+    await connection.commit();
+    transaction = false;
+    res.json({ id, status, ontvanger: ontvanger.trim() });
+  } catch (error) {
+    if (transaction) {
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        console.error("Terugdraaien na factuurmail mislukt:", rollbackError.code || rollbackError.message);
+        connection.destroy();
+        destroyed = true;
+      }
+    }
+    if (accepted) {
+      console.error("Factuurmail geaccepteerd, administratie bijwerken mislukt:", error.code || error.message);
+      return res.status(500).json({ fout: "De SMTP-server heeft de e-mail geaccepteerd, maar het bijwerken van de factuur is onzeker. Vernieuw en controleer de status; verstuur niet zomaar opnieuw.", verzenduitkomst_onzeker: true });
+    }
+    if (error instanceof InvoiceMailRequestError) return res.status(error.status).json({ fout: error.message });
+    if (error instanceof MailConfigurationError) {
+      return res.status(503).json({ fout: error.message, verzenduitkomst_onzeker: false });
+    }
+    if (error instanceof MailDeliveryError) {
+      return res.status(502).json({ fout: error.message, verzenduitkomst_onzeker: error.uncertain });
+    }
+    throw error;
+  } finally {
+    if (locked && !destroyed) {
+      try {
+        const [[release]] = await connection.query("SELECT RELEASE_LOCK(?) AS vrijgegeven", [lockName]);
+        if (Number(release.vrijgegeven) !== 1) throw new Error("Verzendvergrendeling niet vrijgegeven.");
+      } catch (error) {
+        console.error("Factuurmailvergrendeling vrijgeven mislukt:", error.code || error.message);
+        connection.destroy();
+        destroyed = true;
+      }
+    }
+    if (!destroyed) connection.release();
   }
 }));
 

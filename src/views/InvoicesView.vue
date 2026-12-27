@@ -373,7 +373,7 @@ const openInvoiceCount = computed(
                   ><button
                     v-else-if="!invoice.isPlatformBooking"
                     class="table-action"
-                    title="Mail factuur (demo)"
+                    title="Mail factuur"
                     @click="openEmail(invoice)">
                     <Mail :size="14" />
                   </button>
@@ -410,7 +410,7 @@ const openInvoiceCount = computed(
         </div>
       </section>
       <p class="mt-2 flex shrink-0 items-center gap-1.5 text-xs text-slate-100">
-        <CircleHelp :size="13" /> Afdrukken of opslaan als PDF gaat via de browser. Mailen is een demo-actie.
+        <CircleHelp :size="13" /> Afdrukken of opslaan als PDF gaat via de browser. Mailen verloopt via de ingestelde SMTP-server.
       </p>
       <FooterInfo
         footer-title="Factuuroverzicht"

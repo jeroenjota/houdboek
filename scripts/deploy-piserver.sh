@@ -36,10 +36,10 @@ ssh "${ssh_options[@]}" "$server" "mkdir -p '$release/server' '$release/src' '$r
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
   package.json package-lock.json "$server:$release/"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
-  server/package.json server/index.js server/db.js server/accounts.js server/sourceLinks.js server/fiscalYearClosing.js \
+  server/package.json server/index.js server/db.js server/accounts.js server/sourceLinks.js server/fiscalYearClosing.js server/invoiceMail.js server/invoicePdf.js \
   "$server:$release/server/"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
-  src/invoiceNumber.mjs src/salesAccounts.mjs src/invoiceAmounts.mjs "$server:$release/src/"
+  src/invoiceNumber.mjs src/salesAccounts.mjs src/invoiceAmounts.mjs src/invoiceTemplate.mjs src/invoiceAttachments.mjs "$server:$release/src/"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
   scripts/prune-piserver-releases.cjs "$server:$release/scripts/"
 rsync -a -e "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \

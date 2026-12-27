@@ -35,6 +35,30 @@ Bij het overzetten van development naar productie: stop alle schrijvers,
 synchroniseer eerst de database met het onderstaande script en rol daarna
 de bijbehorende API en webapp uit. Gebruik de app niet tussen deze stappen.
 
+## Facturen per e-mail
+
+De API verzendt facturen met een PDF-bijlage via SMTP. Configureer lokaal
+`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD` en
+`SMTP_FROM` in `.env`; configureer deze apart in het root-only
+`/etc/houdboek/api.env` op de Pi en herstart de API na aanpassing.
+De inlognaam en het wachtwoord mogen alleen samen leeg zijn als de SMTP-server
+geen authenticatie vereist. `SMTP_SECURE=true` gebruikt TLS vanaf de verbinding;
+bij `false` is STARTTLS verplicht. Certificaten worden gecontroleerd.
+
+Standaard accepteert de verzendroute browserverzoeken van
+`http://localhost:5173`, `http://127.0.0.1:5173` en
+`https://192.168.178.10`. Voor andere webadressen stel je op de API
+`MAIL_ALLOWED_ORIGINS` in als een kommagescheiden lijst van volledige origins.
+Gebruik geen wildcard. Voor de PDF zijn de DejaVu Sans-lettertypen onder
+`/usr/share/fonts/truetype/dejavu/` nodig.
+
+Een concept wordt pas openstaand nadat de SMTP-server de e-mail accepteert;
+acceptatie garandeert geen aflevering. Bij een onbekende verzenduitkomst:
+controleer eerst de ontvanger of mailbox voordat je opnieuw verzendt.
+Gereconstrueerde facturen zijn uitsluitend na expliciete bevestiging te
+verzenden en de PDF vermeldt dat het niet de originele factuur is.
+Interne platformboekingen kunnen niet worden verzonden.
+
 ## Database synchroniseren
 
 **Let op:** de volledige doeldatabase wordt vervangen, inclusief schema en

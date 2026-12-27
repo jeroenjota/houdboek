@@ -51,7 +51,8 @@ esac`);
 
   const success = run(false);
   assert.equal(success.status, 0, success.stdout + success.stderr);
-  assert.match(fs.readFileSync(env.TEST_RSYNC_LOG, "utf8"), /src\/invoiceNumber\.mjs src\/salesAccounts\.mjs src\/invoiceAmounts\.mjs/);
+  assert.match(fs.readFileSync(env.TEST_RSYNC_LOG, "utf8"), /server\/invoiceMail\.js server\/invoicePdf\.js/);
+  assert.match(fs.readFileSync(env.TEST_RSYNC_LOG, "utf8"), /src\/invoiceNumber\.mjs src\/salesAccounts\.mjs src\/invoiceAmounts\.mjs src\/invoiceTemplate\.mjs/);
   assert.match(fs.readFileSync(env.TEST_SSH_LOG, "utf8"), /-tt .*activate-release\.sh/);
   assert.doesNotMatch(fs.readFileSync(env.TEST_SUDO_LOG, "utf8"), /(?:^|\s)-A(?:\s|$)/);
   assert.equal(fs.readlinkSync(path.join(app, "current")), release);
