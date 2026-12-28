@@ -691,6 +691,104 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     );
     assert.equal(linkedBankRow.tegenpartij_externe_naam, "Bestaande relatie");
 
+    const removableImport = { ...bankImport, bank_referentie: "permanent-delete-test" };
+    assert.equal((await request("/banktransacties/import", "POST", {
+      transacties: [removableImport],
+    })).status, 201);
+    const [[removableBank]] = await connection.query(
+      "SELECT id FROM banktransacties WHERE bank_referentie = ?",
+      [removableImport.bank_referentie],
+    );
+    const bankDeleteUrl = `/banktransacties/${removableBank.id}`;
+    assert.equal((await request(bankDeleteUrl, "DELETE", null, { "X-Actief-Boekjaar": "2027" })).status, 409);
+    await connection.query("UPDATE banktransacties SET boekdatum = '2027-01-01' WHERE id = ?", [removableBank.id]);
+    assert.equal((await request(bankDeleteUrl, "DELETE")).status, 409);
+    await connection.query("UPDATE banktransacties SET boekdatum = '2026-04-01' WHERE id = ?", [removableBank.id]);
+    const removablePosting = await request("/journaalposten", "POST", {
+      boekdatum: removableImport.boekdatum,
+      boeknummer: "BNK-DELETE-TEST",
+      omschrijving: "Bankverwijdertest",
+      banktransactie_id: removableBank.id,
+      bank_rekeningcode: "BANK",
+      regels: [
+        { rekeningcode: "KOST", debet_bedrag: 25, credit_bedrag: 0 },
+        { rekeningcode: "BANK", debet_bedrag: 0, credit_bedrag: 25 },
+      ],
+    });
+    assert.equal(removablePosting.status, 201);
+    assert.equal((await request(bankDeleteUrl, "DELETE")).status, 409);
+    await connection.query("UPDATE banktransacties SET status = 'nieuw' WHERE id = ?", [removableBank.id]);
+    assert.equal((await request(bankDeleteUrl, "DELETE")).status, 409);
+    await connection.query("UPDATE banktransacties SET status = 'geboekt' WHERE id = ?", [removableBank.id]);
+    assert.equal((await request(`${bankDeleteUrl}/journaalpost/${removablePosting.body.id}`, "DELETE")).status, 204);
+    assert.equal((await request(bankDeleteUrl, "DELETE")).status, 204);
+    assert.equal((await request(bankDeleteUrl, "DELETE")).status, 404);
+    const reimported = await request("/banktransacties/import", "POST", { transacties: [removableImport] });
+    assert.equal(reimported.body.toegevoegd, 1);
+    const [[reimportedBank]] = await connection.query(
+      "SELECT id FROM banktransacties WHERE bank_referentie = ?",
+      [removableImport.bank_referentie],
+    );
+    assert.equal((await request(`/banktransacties/${reimportedBank.id}`, "DELETE")).status, 204);
+
+    const vatBankImport = { ...bankImport, bank_referentie: "bank-vat-test", bedrag: -131.9 };
+    assert.equal((await request("/banktransacties/import", "POST", {
+      transacties: [vatBankImport],
+    })).status, 201);
+    const [[vatBank]] = await connection.query(
+      "SELECT id FROM banktransacties WHERE bank_referentie = ?",
+      [vatBankImport.bank_referentie],
+    );
+    const vatSource = fs.readFileSync(path.join(root, "src/journalVat.js"), "utf8");
+    const { calculateBankJournalVat } = await import(
+      `data:text/javascript;base64,${Buffer.from(vatSource).toString("base64")}`
+    );
+    const bankVatDraft = calculateBankJournalVat({
+      transaction: vatBankImport,
+      bankAccountCode: "BANK",
+      lines: [
+        { account: "KOST", amount: "121", vatRate: "21", description: "Kosten 21" },
+        { account: "KOST", amount: "10.90", vatRate: "9", description: "Kosten 9" },
+      ],
+      accountForCode: (code) => code === "KOST" ? { vatDirection: "input" } : null,
+      vatAccount: { code: "BTWX" },
+    });
+    assert.equal(bankVatDraft.error, "");
+    const vatBankPosting = await request("/journaalposten", "POST", {
+      boekdatum: vatBankImport.boekdatum,
+      boeknummer: "BNK-VAT-TEST",
+      omschrijving: "Bank met btw",
+      banktransactie_id: vatBank.id,
+      bank_rekeningcode: "BANK",
+      regels: bankVatDraft.lines.map((line) => ({
+        rekeningcode: line.account,
+        externe_id: line.externalId || null,
+        omschrijving: line.description,
+        debet_bedrag: line.debit,
+        credit_bedrag: line.credit,
+        btw_percentage: line.vatRate,
+        btw_bedrag: line.vatAmount ?? null,
+      })),
+    });
+    assert.equal(vatBankPosting.status, 201);
+    const [persistedBankVatLines] = await connection.query(
+      `SELECT gr.rekeningcode, jr.debet_bedrag, jr.credit_bedrag, jr.btw_percentage, jr.btw_bedrag
+       FROM journaalregels jr JOIN grootboekrekeningen gr ON gr.id = jr.grootboekrekening_id
+       WHERE jr.journaalpost_id = ? ORDER BY jr.regelnummer`,
+      [vatBankPosting.body.id],
+    );
+    assert.deepEqual(persistedBankVatLines.map((line) => [
+      line.rekeningcode, Number(line.debet_bedrag), Number(line.credit_bedrag),
+      Number(line.btw_percentage), line.btw_bedrag === null ? null : Number(line.btw_bedrag),
+    ]), [
+      ["BANK", 0, 131.9, 0, null],
+      ["KOST", 100, 0, 21, -21],
+      ["KOST", 10, 0, 9, -0.9],
+      ["BTWX", 21.9, 0, 0, null],
+    ]);
+    assert.equal((await request(`/banktransacties/${vatBank.id}/journaalpost/${vatBankPosting.body.id}`, "DELETE")).status, 204);
+    assert.equal((await request(`/banktransacties/${vatBank.id}`, "DELETE")).status, 204);
+
     const journalEntry = {
       boekdatum: "2026-04-02",
       boeknummer: "BOOKCODE-TEST",
@@ -1474,6 +1572,15 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     assert.equal(
       Number(linkedPlatformBank.journaalpost_id),
       Number(platformBankCost.journaalpost_id),
+    );
+    await connection.query(
+      "UPDATE banktransacties SET status = 'nieuw', journaalpost_id = NULL WHERE id = ?",
+      [bankRow.id],
+    );
+    assert.equal((await request(`/banktransacties/${bankRow.id}`, "DELETE")).status, 409);
+    await connection.query(
+      "UPDATE banktransacties SET status = 'geboekt', journaalpost_id = ? WHERE id = ?",
+      [platformBankCost.journaalpost_id, bankRow.id],
     );
     assert.equal((await request(
       `/facturen/${platformInvoiceId}`,

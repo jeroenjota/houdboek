@@ -29,12 +29,13 @@ import CreateJournalModal from "./components/CreateJournalModal.vue";
 import CreateLedgerAccountModal from "./components/CreateLedgerAccountModal.vue";
 import InvoiceEmailModal from "./components/InvoiceEmailModal.vue";
 import ProductDienstModal from "./components/ProductDienstModal.vue";
-import { calculateSplitJournalVat } from "./journalVat.js";
+import { calculateBankJournalVat, calculateSplitJournalVat } from "./journalVat.js";
 import { calculateInvoiceLineAmounts, matchesInvoicePosting } from "./invoiceAmounts.mjs";
 import { nextInvoiceNumber as calculateNextInvoiceNumber } from "./invoiceNumber.mjs";
 import { invoiceDueDate } from "./invoiceDueDate.mjs";
 import { invoiceDisplayStatus } from "./invoiceStatus.mjs";
-import { bankAccountForIban } from "./bankTotals.mjs";
+import { bankAccountForIban, normalizeIban } from "./bankTotals.mjs";
+import { findBankCounterparty } from "./bankProcessing.mjs";
 import { applyLedgerVatDefault } from "./ledgerVatDefault.mjs";
 import { createVatQuarterClosingJournal } from "./overviewData.mjs";
 import { isInFiscalYear } from "./fiscalYear.mjs";
@@ -2292,7 +2293,7 @@ function syncBankPaymentJournalLines(transaction, saved) {
   }));
 }
 
-async function confirmBankInvoicePayment(transaction, suggestion) {
+async function confirmBankInvoicePayment(transaction, suggestion, throwOnError = false) {
   try {
     const saved = await apiRequest(
       `/banktransacties/${transaction.id}/factuurbetaling`,
@@ -2331,6 +2332,7 @@ async function confirmBankInvoicePayment(transaction, suggestion) {
     );
     return true;
   } catch (error) {
+    if (throwOnError) throw error;
     notify(`Betaling bevestigen mislukt: ${error.message}`);
     return false;
   }
@@ -2554,10 +2556,68 @@ async function importBankXml(xml) {
   };
 }
 
-const normalizeIban = (value) =>
-  String(value ?? "")
-    .replaceAll(/\s/g, "")
-    .toUpperCase();
+function buildBankProcessingLines(transaction, draft, bankAccountCode) {
+  return calculateBankJournalVat({
+    transaction,
+    lines: draft.lines,
+    bankAccountCode,
+    accountForCode,
+    vatAccount: vatAccount.value,
+    invoice: draft.invoice,
+  });
+}
+
+async function saveBankProcessingRow(transaction, draft, bankAccountCode) {
+  const { lines, error } = buildBankProcessingLines(transaction, draft, bankAccountCode);
+  if (error) throw new Error(error);
+  let number = `BNK-${transaction.id}`;
+  let suffix = 1;
+  while (ledgerEntries.value.some((entry) => entry.number.toLowerCase() === number.toLowerCase())) {
+    number = `BNK-${transaction.id}-${suffix++}`;
+  }
+  const saved = await apiRequest("/journaalposten", {
+    method: "POST",
+    body: JSON.stringify({
+      boekdatum: transaction.boekdatum.slice(0, 10),
+      boeknummer: number,
+      omschrijving: draft.description.trim(),
+      referentie: draft.reference.trim() || null,
+      banktransactie_id: transaction.id,
+      bank_rekeningcode: bankAccountCode,
+      regels: lines.map((line) => ({
+        rekeningcode: line.account,
+        externe_id: line.externalId ? Number(line.externalId) : null,
+        omschrijving: line.description,
+        debet_bedrag: line.debit,
+        credit_bedrag: line.credit,
+        btw_percentage: line.vatRate,
+        btw_bedrag: line.vatAmount ?? null,
+      })),
+    }),
+  });
+  ledgerEntries.value.unshift({
+    id: saved.id, number, code: saved.boekcode, sequence: saved.regelnummer,
+    date: transaction.boekdatum.slice(0, 10), description: draft.description.trim(),
+    reference: draft.reference.trim(), vatRate: 0, amountIncludesVat: true,
+    entryMode: "journal", lines,
+  });
+  const postingExternalIds = [...new Set(lines.map((line) => String(line.externalId)).filter(Boolean))];
+  const externalId = saved.tegenpartij_externe_id ?? transaction.tegenpartij_externe_id ??
+    (postingExternalIds.length === 1 ? postingExternalIds[0] : null);
+  Object.assign(transaction, {
+    status: "geboekt", journaalpost_id: saved.id, grootboekrekening_code: bankAccountCode,
+    boekcode: saved.boekcode, regelnummer: saved.regelnummer,
+    tegenpartij_externe_id: externalId,
+    tegenpartij_externe_naam: externen.value.find((party) => String(party.id) === String(externalId))?.naam ?? null,
+  });
+  if (draft.invoice) {
+    try {
+      await confirmBankInvoicePayment(transaction, draft.invoice, true);
+    } catch (error) {
+      throw new Error(`De bankregel is geboekt, maar het koppelen van de factuur kon niet worden bevestigd: ${error.message} Controleer de bankregel voordat je opnieuw koppelt.`);
+    }
+  }
+}
 
 function bookBankTransaction(transaction) {
   const bankAccount = bankAccountForIban(
@@ -2570,21 +2630,7 @@ function bookBankTransaction(transaction) {
     return;
   }
   const bankAccountCode = bankAccount.code;
-  const matchedById = transaction.tegenpartij_externe_id
-    ? externen.value.find(
-        (party) =>
-          String(party.id) === String(transaction.tegenpartij_externe_id),
-      )
-    : null;
-  const matchingExternals = externen.value.filter(
-    (party) =>
-      transaction.tegenpartij_rekeningnummer &&
-      normalizeIban(party.rekeningnummer) ===
-        normalizeIban(transaction.tegenpartij_rekeningnummer),
-  );
-  const matchedExternal =
-    matchedById ??
-    (matchingExternals.length === 1 ? matchingExternals[0] : null);
+  const matchedExternal = findBankCounterparty(transaction, externen.value);
 
   resetJournalForm();
   const baseBookNumber = `BNK-${transaction.id}`;
@@ -2687,6 +2733,14 @@ async function removeBankPosting(transaction) {
     notify(`Bankboeking verwijderen mislukt: ${error.message}`);
   }
 }
+
+async function removeBankTransaction(transaction) {
+  await apiRequest(`/banktransacties/${transaction.id}`, { method: "DELETE" });
+  bankImportEntries.value = bankImportEntries.value.filter(
+    (entry) => Number(entry.id) !== Number(transaction.id),
+  );
+}
+
 function downloadReport() {
   const rows = [
     ["Factuurnummer", "Klant", "Omschrijving", "Bedrag", "Status"],
@@ -3646,6 +3700,7 @@ provide("bookkeeping", {
   loadPlatformTourData,
   createPlatformTourBooking,
   purchaseInvoices,
+  purchaseInvoicesLoading,
   purchaseInvoicesLoadError,
   getPurchaseInvoice,
   getInvoiceSettlements,
@@ -3742,6 +3797,8 @@ provide("bookkeeping", {
   addJournalEntry,
   closeVatQuarter,
   importBankXml,
+  buildBankProcessingLines,
+  saveBankProcessingRow,
   bookBankTransaction,
   confirmBankInvoicePayment,
   unlinkBankInvoicePayment,
@@ -3752,6 +3809,7 @@ provide("bookkeeping", {
   returnToTransactions,
   editBankTransaction,
   removeBankPosting,
+  removeBankTransaction,
   linkBankCounterparty,
   downloadReport,
 });

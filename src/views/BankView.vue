@@ -14,6 +14,7 @@ import {
 } from "@lucide/vue";
 import FooterInfo from "../components/FooterInfo.vue";
 import DataTable from "../components/DataTable.vue";
+import ProcessBankModal from "../components/ProcessBankModal.vue";
 import { calculateBankTotals } from "../bankTotals.mjs";
 import {
   findInvoicePaymentSuggestions,
@@ -26,6 +27,10 @@ const {
   openingBalancesAvailable,
   bankImportLoadError,
   bankImportLoading,
+  startDataLoading,
+  startDataLoadError,
+  purchaseInvoicesLoading,
+  purchaseInvoicesLoadError,
   invoices,
   purchaseInvoices,
   ledgerEntries,
@@ -43,12 +48,22 @@ const {
   bookBankTransaction,
   editBankTransaction,
   removeBankPosting,
+  removeBankTransaction,
   confirmBankInvoicePayment,
   unlinkBankInvoicePayment,
   confirmBankInvoiceAllocation,
   unlinkBankInvoiceAllocation,
   bankNavigationTarget,
 } = inject("bookkeeping");
+
+const showProcessBankModal = ref(false);
+const removingBankId = ref(null);
+const processingUnavailable = computed(() =>
+  bankImportLoading.value || bankImportLoadError.value ||
+  startDataLoading.value || startDataLoadError.value ||
+  purchaseInvoicesLoading.value || purchaseInvoicesLoadError.value ||
+  accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value,
+);
 
 async function showTargetBankTransaction() {
   if (bankImportLoading.value || bankNavigationTarget.value === null) return;
@@ -418,6 +433,22 @@ async function linkExistingExternal(transaction, event) {
   await linkBankCounterparty(transaction, external);
 }
 
+async function deleteBankTransaction(transaction) {
+  if (removingBankId.value !== null) return;
+  if (!window.confirm(
+    `Bankregel van ${shortDate(transaction.boekdatum.slice(0, 10))} voor ${money(Number(transaction.bedrag))} definitief verwijderen? Het banksaldo verandert en de regel kan bij een volgende import opnieuw verschijnen.`,
+  )) return;
+  removingBankId.value = transaction.id;
+  try {
+    await removeBankTransaction(transaction);
+    notify("De bankregel is definitief verwijderd.");
+  } catch (error) {
+    notify(`Verwijderen niet bevestigd: ${error.message} Vernieuw de bankregels voordat je opnieuw probeert.`);
+  } finally {
+    removingBankId.value = null;
+  }
+}
+
 async function handleBankXmlFile(event) {
   const file = event.target.files?.[0];
   if (!file) return;
@@ -437,6 +468,8 @@ async function handleBankXmlFile(event) {
       );
     }
     notify(`${messages.join("; ")}.`);
+    if (!processingUnavailable.value) showProcessBankModal.value = true;
+    else notify("Bankregels ingelezen, maar het verwerkingsscherm is niet beschikbaar zolang de boekhoudgegevens niet zijn geladen.");
   } catch (error) {
     notify(`XML import mislukt: ${error.message}`);
   } finally {
@@ -455,7 +488,7 @@ async function handleBankXmlFile(event) {
           Selecteer
           <select
             v-model="bankStatusFilter"
-            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) h-8 max-w-32"
+            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) max-w-32 h-8"
             aria-label="Filter banktransacties op status">
             <option value="all">Alle bankregels</option>
             <option value="nieuw">Nog te boeken</option>
@@ -470,9 +503,16 @@ async function handleBankXmlFile(event) {
             id="bank-search"
             v-model="bankSearchQuery"
             type="search"
-            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) h-8 w-full max-w-28"
+            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) max-w-28 h-8 w-full"
             placeholder="Zoek…" />
         </label>
+        <button
+          type="button"
+          class="primary-button rounded-lg px-3 py-2 text-xs font-semibold"
+          :disabled="processingUnavailable"
+          @click="showProcessBankModal = true">
+          Bankregels verwerken
+        </button>
       </div>
       <div class="flex flex-col items-end gap-1 lg:justify-self-end">
         <div class="flex shrink-0 items-center gap-2">
@@ -518,19 +558,19 @@ async function handleBankXmlFile(event) {
           <col class="w-[8%]" />
           <col class="w-[4%]" />
           <col class="w-[2%]" />
-          <col class="w-[15%]" />
+          <col class="w-[25%]" />
           <col class="w-[12%]" />
           <col class="w-[8%]" />
+          <col class="w-[6%]" />
+          <col class="w-[6%]" />
+          <col class="w-[7%]" />
           <col class="w-[5%]" />
           <col class="w-[5%]" />
-          <col class="w-[5%]" />
-          <col class="w-[5%]" />
-          <col class="w-[5%]" />
-          <col class="w-[10%]" />
+          <col class="w-[6%]" />
         </colgroup>
         <thead>
           <tr class="table-head border border-slate-900">
-            <th :aria-sort="ariaSort('date')">
+            <th class="text-center" :aria-sort="ariaSort('date')">
               <button
                 type="button"
                 class="font-semibold"
@@ -544,7 +584,7 @@ async function handleBankXmlFile(event) {
                 type="button"
                 class="font-semibold"
                 @click="sortBy('code')">
-                Code
+                Cod
                 <span aria-hidden="true">{{ sortIndicator("code") }}</span>
               </button>
             </th>
@@ -577,14 +617,14 @@ async function handleBankXmlFile(event) {
             :key="transaction.id"
             tabindex="-1"
             class="table-row h-1">
-            <td class="whitespace-nowrap">
+            <td class="whitespace-nowrap text-center">
               {{ shortDate(transaction.boekdatum.slice(0, 10)) }}
             </td>
             <td class="text-center">{{ transaction.boekcode || "—" }}</td>
             <td class="text-center">{{ transaction.regelnummer ?? "—" }}</td>
             <td>
               <span class="block truncate" :title="transaction.omschrijving">{{
-                transaction.omschrijving.substring(0, 32)
+                transaction.omschrijving.substring(0, 40)
               }}</span>
             </td>
             <td>
@@ -703,24 +743,35 @@ async function handleBankXmlFile(event) {
                 <Check
                   v-if="transaction.status === 'geboekt'"
                   :size="16"
-                  class="text-[#477352]" />
+                  class="text-var-(--color-primary)" />
                 <Square v-else :size="16" class="text-[#927141]" />
               </span>
             </td>
             <td class="text-center">
-              <button
-                v-if="transaction.status === 'nieuw'"
-                type="button"
-                class="primary-button text-(--color-surface) inline-flex h-5 items-center whitespace-nowrap rounded-lg px-3 text-xs font-semibold"
-                :aria-label="`Journaalpost maken voor bankregel ${transaction.bank_referentie}`"
-                @click="bookBankTransaction(transaction)">
-                Journaalpost maken
-              </button>
-              <span v-else class="inline-flex flex-wrap justify-end gap-2">
+              <span v-if="transaction.status === 'nieuw'" class="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  class="bg-teal-700 inline-flex h-6 items-center rounded-lg px-2 text-xs font-semibold text-white"
+                  :disabled="removingBankId !== null"
+                  :aria-label="`Journaalpost maken voor bankregel ${transaction.bank_referentie}`"
+                  @click="bookBankTransaction(transaction)">
+                  Boek
+                </button>
+                <button
+                  type="button"
+                  class="table-action inline-flex h-5 w-5 items-center justify-center text-[#a46e48]"
+                  :disabled="removingBankId !== null"
+                  :aria-label="`Bankregel ${transaction.bank_referentie} definitief verwijderen`"
+                  title="Bankregel definitief verwijderen"
+                  @click="deleteBankTransaction(transaction)">
+                  <Trash2 :size="14" aria-hidden="true" />
+                </button>
+              </span>
+              <span v-else class="inline-flex flex-wrap justify-end gap-1">
                 <button
                   v-if="paymentSuggestionFor(transaction)"
                   type="button"
-                  class="primary-button text-(--color-surface) inline-flex h-5 w-9 items-center justify-center rounded-lg"
+                  class="primary-button text-(--color-surface) inline-flex h-5 w-5 items-center justify-center rounded-lg"
                   :aria-label="`Betaling van factuur ${paymentSuggestionFor(transaction).invoiceNumber} bevestigen`"
                   :title="`Betaling van factuur ${paymentSuggestionFor(transaction).invoiceNumber} bevestigen`"
                   @click="
@@ -734,7 +785,7 @@ async function handleBankXmlFile(event) {
                 <button
                   v-else-if="manualPaymentCandidatesFor(transaction).length"
                   type="button"
-                  class="table-action inline-flex h-5 w-9 items-center justify-center"
+                  class="table-action inline-flex h-5 w-5 items-center justify-center"
                   :aria-label="`Factuurbetaling voor bankregel ${transaction.bank_referentie} handmatig koppelen`"
                   :title="`Factuurbetaling voor bankregel ${transaction.bank_referentie} handmatig koppelen`"
                   @click="openManualPayment(transaction)">
@@ -759,7 +810,7 @@ async function handleBankXmlFile(event) {
                     transaction.verdeling_actief
                   "
                   type="button"
-                  class="table-action inline-flex h-5 w-9 items-center justify-center"
+                  class="table-action inline-flex h-5 w-5 items-center justify-center"
                   :aria-label="`Factuurbetaling van bankregel ${transaction.bank_referentie} ontkoppelen`"
                   :title="`Factuurbetaling van bankregel ${transaction.bank_referentie} ontkoppelen`"
                   @click="undoPayment(transaction)">
@@ -767,7 +818,7 @@ async function handleBankXmlFile(event) {
                 </button>
                 <button
                   type="button"
-                  class="table-action inline-flex h-5 w-9 items-center justify-center"
+                  class="table-action inline-flex h-5 w-5 items-center justify-center"
                   :disabled="
                     transaction.verkoopfactuur_id ||
                     transaction.inkoopfactuur_id ||
@@ -780,7 +831,7 @@ async function handleBankXmlFile(event) {
                 </button>
                 <button
                   type="button"
-                  class="table-action inline-flex h-5 w-9 items-center justify-center text-[#a46e48]"
+                  class="table-action inline-flex h-5 w-5 items-center justify-center text-[#a46e48]"
                   :disabled="
                     transaction.verkoopfactuur_id ||
                     transaction.inkoopfactuur_id ||
@@ -820,6 +871,8 @@ async function handleBankXmlFile(event) {
         </p>
       </div>
     </section>
+
+    <ProcessBankModal v-if="showProcessBankModal" @close="showProcessBankModal = false" />
 
     <div
       v-if="allocationTransaction"

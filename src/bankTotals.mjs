@@ -1,4 +1,4 @@
-const normalizeIban = (value) =>
+export const normalizeIban = (value) =>
   String(value ?? "").replaceAll(/\s/g, "").toUpperCase();
 
 export function bankAccountForIban(iban, accounts, bankAccountId) {

@@ -513,6 +513,54 @@ async function bankHasInvoiceAllocation(connection, bankId) {
   return rows.length > 0;
 }
 
+app.delete("/api/banktransacties/:id", asyncRoute(async (req, res) => {
+  const bankId = Number(req.params.id);
+  if (!Number.isSafeInteger(bankId) || bankId < 1) {
+    return res.status(400).json({ fout: "Ongeldige bankregel." });
+  }
+
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    await assertActiveFiscalYear(connection, [], req.get("X-Actief-Boekjaar"));
+    const [rows] = await connection.query(
+      `SELECT boekdatum, status, journaalpost_id, verkoopfactuur_id, inkoopfactuur_id
+       FROM banktransacties WHERE id = ? FOR UPDATE`,
+      [bankId],
+    );
+    if (!rows.length) {
+      await connection.rollback();
+      return res.status(404).json({ fout: "Banktransactie niet gevonden." });
+    }
+    const bank = rows[0];
+    await assertActiveFiscalYear(connection, [String(bank.boekdatum).slice(0, 10)]);
+    if (bank.status !== "nieuw" || bank.journaalpost_id !== null ||
+        bank.verkoopfactuur_id !== null || bank.inkoopfactuur_id !== null ||
+        await bankHasInvoiceAllocation(connection, bankId)) {
+      await connection.rollback();
+      return res.status(409).json({ fout: "Ontboek en ontkoppel eerst de banktransactie voordat je deze definitief verwijdert." });
+    }
+    if (await tableExists(connection, "platformtourkosten")) {
+      const [costs] = await connection.query(
+        "SELECT id FROM platformtourkosten WHERE banktransactie_id = ? FOR UPDATE",
+        [bankId],
+      );
+      if (costs.length) {
+        await connection.rollback();
+        return res.status(409).json({ fout: "Deze banktransactie is gekoppeld aan een platformtourboeking." });
+      }
+    }
+    await connection.execute("DELETE FROM banktransacties WHERE id = ?", [bankId]);
+    await connection.commit();
+    res.status(204).end();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
 async function paymentJournalLines(connection, postingId) {
   const [lines] = await connection.query(
     `SELECT gr.rekeningcode, jr.debet_bedrag, jr.credit_bedrag,

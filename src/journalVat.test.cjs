@@ -116,3 +116,84 @@ test("een handmatige overboeking van BTWX naar BTWV met 0% blijft mogelijk", asy
     { account: "BTWX", debit: 0, credit: 100 },
   ]);
 });
+
+test("een bankuitgave splitst bruto bedragen per regel en behoudt btw-metadata", async () => {
+  const { calculateBankJournalVat } = await helper;
+  const result = calculateBankJournalVat({
+    transaction: { bedrag: -131.9 },
+    bankAccountCode: "bank",
+    lines: [
+      { account: "kosten", amount: "121", vatRate: "21", description: "Benzine" },
+      { account: "kosten", amount: "10.90", vatRate: "9", description: "Overig" },
+    ],
+    accountForCode: (code) => accounts[code],
+    vatAccount,
+  });
+  assert.equal(result.error, "");
+  assert.deepEqual(result.lines.map(({ account, debit, credit, vatRate, vatAmount, description }) =>
+    ({ account, debit, credit, vatRate, vatAmount, description })), [
+    { account: "bank", debit: 0, credit: 131.9, vatRate: 0, vatAmount: undefined, description: "" },
+    { account: "kosten", debit: 100, credit: 0, vatRate: 21, vatAmount: -21, description: "Benzine" },
+    { account: "kosten", debit: 10, credit: 0, vatRate: 9, vatAmount: -0.9, description: "Overig" },
+    { account: "BTWX", debit: 21.9, credit: 0, vatRate: 0, vatAmount: undefined, description: "Te vorderen btw" },
+  ]);
+  const { calculateOverviewData } = await import("./overviewData.mjs");
+  const report = calculateOverviewData({
+    fiscalYear: 2026,
+    vatPeriod: { year: 2026, quarter: 1 },
+    ledgerAccounts: [
+      { code: "bank", category: "BALANS", normalSide: "debit" },
+      { code: "kosten", category: "W&V", normalSide: "debit" },
+      { code: "BTWX", category: "BALANS", normalSide: "credit" },
+    ],
+    ledgerEntries: [{ date: "2026-03-01", number: "B01", lines: result.lines }],
+  }).vatReport;
+  assert.equal(report.recoverableVat, 21.9);
+  assert.equal(report.reconciliationDifference, 0);
+});
+
+test("een bankontvangst boekt omzet en btw op de creditzijde", async () => {
+  const { calculateBankJournalVat } = await helper;
+  const result = calculateBankJournalVat({
+    transaction: { bedrag: 121 },
+    bankAccountCode: "bank",
+    lines: [{ account: "omzet", amount: 121, vatRate: 21, description: "" }],
+    accountForCode: (code) => accounts[code],
+    vatAccount,
+  });
+  assert.equal(result.error, "");
+  assert.deepEqual(result.lines.map(({ account, debit, credit, vatAmount }) =>
+    ({ account, debit, credit, vatAmount })), [
+    { account: "bank", debit: 121, credit: 0, vatAmount: undefined },
+    { account: "omzet", debit: 0, credit: 100, vatAmount: 21 },
+    { account: "BTWX", debit: 0, credit: 21, vatAmount: undefined },
+  ]);
+  const { calculateOverviewData } = await import("./overviewData.mjs");
+  const report = calculateOverviewData({
+    fiscalYear: 2026,
+    vatPeriod: { year: 2026, quarter: 1 },
+    ledgerAccounts: [
+      { code: "bank", category: "BALANS", normalSide: "debit" },
+      { code: "omzet", category: "W&V", normalSide: "credit" },
+      { code: "BTWX", category: "BALANS", normalSide: "credit" },
+    ],
+    ledgerEntries: [{ date: "2026-03-01", number: "B02", lines: result.lines }],
+  }).vatReport;
+  assert.equal(report.salesHighBase, 100);
+  assert.equal(report.salesHighVat, 21);
+  assert.equal(report.reconciliationDifference, 0);
+});
+
+test("factuurbetalingen en balansrekeningen krijgen geen extra btw", async () => {
+  const { calculateBankJournalVat } = await helper;
+  const args = {
+    transaction: { bedrag: 121 },
+    bankAccountCode: "bank",
+    lines: [{ account: "bank", amount: 121, vatRate: 21, description: "" }],
+    accountForCode: (code) => accounts[code],
+    vatAccount,
+  };
+  assert.match(calculateBankJournalVat({ ...args, invoice: { invoiceId: 1 } }).error, /factuurbetaling/);
+  assert.match(calculateBankJournalVat(args).error, /geen kosten- of omzetrekening/);
+  assert.match(calculateBankJournalVat({ ...args, lines: [{ ...args.lines[0], account: "kosten" }], vatAccount: null }).error, /BTWX ontbreekt/);
+});

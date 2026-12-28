@@ -82,3 +82,40 @@ export function calculateSplitJournalVat({
   }
   return { lines: postingLines, error };
 }
+
+export function calculateBankJournalVat({
+  transaction,
+  lines,
+  bankAccountCode,
+  accountForCode,
+  vatAccount,
+  invoice,
+}) {
+  if (invoice && lines.some((line) => Number(line.vatRate) !== 0)) {
+    return { lines: [], error: "Een gekoppelde factuurbetaling mag geen extra btw bevatten." };
+  }
+  const incoming = Number(transaction.bedrag) > 0;
+  const amount = Math.abs(Number(transaction.bedrag));
+  return calculateSplitJournalVat({
+    accountForCode,
+    vatAccount,
+    lines: [
+      {
+        account: bankAccountCode,
+        debit: incoming ? amount : 0,
+        credit: incoming ? 0 : amount,
+        vatRate: 0,
+        amountIncludesVat: true,
+      },
+      ...lines.map((line) => ({
+        account: line.account,
+        debit: incoming ? 0 : Number(line.amount),
+        credit: incoming ? Number(line.amount) : 0,
+        externalId: line.externalId || "",
+        description: line.description.trim(),
+        vatRate: line.vatRate,
+        amountIncludesVat: true,
+      })),
+    ],
+  });
+}

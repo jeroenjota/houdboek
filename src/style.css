@@ -23,7 +23,7 @@
   --color-table-header: var(--color-gray-400);
   --color-placeholder: var(--color-gray-400);
   --color-input-bg: var(--color-slate-200);
-  --color-backdrop: var(--color-background);
+  --color-backdrop: var(--color-gray-500);
   --color-icon: var(--color-teal-800);
   --color-icon-bg: var(--color-teal-200);
 }
