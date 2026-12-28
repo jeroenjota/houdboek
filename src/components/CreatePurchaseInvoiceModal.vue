@@ -25,9 +25,37 @@ const expenseAccounts = computed(() =>
     String(account.id) !== accountRoleSettings.value.bankAccountId,
   ),
 );
+const privateAccount = computed(() =>
+  ledgerAccounts.find(
+    (account) =>
+      account.code === "PRIV" &&
+      account.category === "BALANS" &&
+      account.normalSide === "credit" &&
+      !account.externalRequired,
+  ),
+);
+const invoiceAccounts = computed(() =>
+  privateAccount.value
+    ? [...expenseAccounts.value, privateAccount.value]
+    : expenseAccounts.value,
+);
+const hasPrivateLines = computed(() =>
+  (form.value.lines ?? []).some((line) => isPrivateLine(line)),
+);
 const newLine = () => ({ description: "", accountId: "", amount: "", vatRate: "21" });
+const isPrivateAccount = (account) =>
+  account?.code === "PRIV" && account.id === privateAccount.value?.id;
+const isPrivateLine = (line) =>
+  String(line.accountId) === String(privateAccount.value?.id);
 function selectAccount(line) {
-  applyLedgerVatDefault(line, expenseAccounts.value.find((account) => String(account.id) === String(line.accountId)));
+  const account = invoiceAccounts.value.find(
+    (item) => String(item.id) === String(line.accountId),
+  );
+  if (isPrivateAccount(account)) {
+    line.vatRate = "0";
+    return;
+  }
+  applyLedgerVatDefault(line, account);
 }
 const form = ref({});
 const error = ref("");
@@ -173,30 +201,33 @@ async function save() {
           </label>
         </div>
         <fieldset class="space-y-3">
-          <legend class="mb-2 text-sm font-medium">Factuurregels (exclusief btw)</legend>
+          <legend class="mb-2 text-sm font-medium">Factuurregels</legend>
           <div v-for="(line, index) in form.lines" :key="index" class="grid grid-cols-1 gap-2 rounded-lg border p-3 sm:grid-cols-12">
             <label class="form-label sm:col-span-4">Omschrijving
               <input v-model.trim="line.description" class="form-input" maxlength="255" required />
             </label>
-            <label class="form-label sm:col-span-4">Kostenrekening
+            <label class="form-label sm:col-span-4">Rekening
               <select v-model="line.accountId" class="form-input" required @change="selectAccount(line)">
                 <option value="">Selecteer rekening</option>
-                <option v-for="account in expenseAccounts" :key="account.id" :value="account.id">{{ account.code }} — {{ account.name }}</option>
+                <option v-for="account in invoiceAccounts" :key="account.id" :value="account.id">{{ account.code }} — {{ account.name }}{{ isPrivateAccount(account) ? " (privé, btw niet aftrekbaar)" : "" }}</option>
               </select>
             </label>
-            <label class="form-label sm:col-span-2">Netto
+            <label class="form-label sm:col-span-2">{{ isPrivateLine(line) ? "Privé incl. btw" : "Netto" }}
               <input v-model="line.amount" class="form-input" type="number" min="0.01" step="0.01" required />
             </label>
             <label class="form-label sm:col-span-1">Btw
-              <select v-model="line.vatRate" class="form-input">
+              <select v-model="line.vatRate" class="form-input" :disabled="isPrivateLine(line)">
                 <option value="0">0%</option><option value="9">9%</option><option value="21">21%</option>
               </select>
             </label>
             <button type="button" class="self-end p-2" :disabled="form.lines.length === 1" :aria-label="`Regel ${index + 1} verwijderen`" @click="form.lines.splice(index, 1)"><Trash2 :size="15" /></button>
           </div>
           <button type="button" class="flex items-center gap-1 text-xs font-semibold" @click="form.lines.push(newLine())"><Plus :size="14" /> Regel toevoegen</button>
+          <p v-if="hasPrivateLines" class="text-xs text-slate-600">
+            Het privébedrag wordt inclusief niet-aftrekbare btw op PRIV geboekt.
+          </p>
         </fieldset>
-        <p class="text-right text-sm">Netto {{ money(totals.net) }} · Btw {{ money(totals.vat) }} · <strong>Totaal {{ money(totals.gross) }}</strong></p>
+        <p class="text-right text-sm">Boekingsbasis {{ money(totals.net) }} · Aftrekbare btw {{ money(totals.vat) }} · <strong>Totaal {{ money(totals.gross) }}</strong></p>
         <InvoiceSettlements
           v-if="invoice?.id"
           type="inkoop"

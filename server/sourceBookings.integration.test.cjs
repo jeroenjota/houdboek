@@ -108,7 +108,8 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
       (10,'X','Kruispost algemeen','BALANS','debit',0),
       (11,'BTWV','Btw kwartaalafsluiting','BALANS','credit',0),
       (12,'KOTO','Kosten tours','W&V','debit',0),
-      (13,'INACTIEF','Inactief','BALANS','debit',0)`);
+      (13,'INACTIEF','Inactief','BALANS','debit',0),
+      (14,'PRIV','Privé','BALANS','credit',0)`);
     await connection.query("UPDATE grootboekrekeningen SET actief = 0 WHERE id = 13");
     await connection.query("INSERT INTO externen (id,code,naam,relatietype) VALUES (1,'K','Klant','klant'),(2,'L','Leverancier','leverancier')");
     await connection.query("INSERT INTO rubrieken (nummer, Omschrijving) VALUES (4, 'Kosten')");
@@ -867,6 +868,43 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     assert.equal(createdPurchase.body.journaalpost.code, "K01");
     const loadedPurchase = await request(`/inkoopfacturen/${createdPurchase.body.id}`, "GET");
     assert.equal(loadedPurchase.body.boekcode, "K01");
+    const privatePurchase = {
+      ...purchase,
+      factuurnummer: "26-998",
+      boekcode: null,
+      regels: [
+        { omschrijving: "Zakelijk gebruik", grootboekrekening_id: 5, netto_bedrag: 21.31, btw_percentage: 21 },
+        { omschrijving: "Privégebruik", grootboekrekening_id: 14, netto_bedrag: 25.79, btw_percentage: 0 },
+      ],
+    };
+    assert.equal((await request("/inkoopfacturen", "POST", {
+      ...privatePurchase,
+      regels: privatePurchase.regels.map((line) =>
+        line.grootboekrekening_id === 14 ? { ...line, btw_percentage: 21 } : line,
+      ),
+    })).status, 400);
+    const createdPrivatePurchase = await request(
+      "/inkoopfacturen",
+      "POST",
+      privatePurchase,
+    );
+    assert.equal(createdPrivatePurchase.status, 201);
+    assert.equal(createdPrivatePurchase.body.subtotaal, 47.1);
+    assert.equal(createdPrivatePurchase.body.btw_totaal, 4.48);
+    assert.equal(createdPrivatePurchase.body.totaal, 51.58);
+    assert.deepEqual(
+      createdPrivatePurchase.body.journaalpost.lines.map((line) => [
+        line.account,
+        line.debit,
+        line.credit,
+      ]),
+      [
+        ["KOST", 21.31, 0],
+        ["PRIV", 25.79, 0],
+        ["BTWX", 4.48, 0],
+        ["CRED", 0, 51.58],
+      ],
+    );
     const invoice = {
       factuurnummer: "26-001", klant_id: 1, factuurdatum: "2026-04-01", vervaldatum: "2026-05-01",
       boekcode: "D01",

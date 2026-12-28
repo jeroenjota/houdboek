@@ -78,6 +78,7 @@ const annualReport = computed(() => {
       ) {
         balances.push({
           code: account.code,
+          reknr: account.reknr,
           name: account.name,
           normalSide: account.normalSide,
           opening: signedOpeningCents / 100,
@@ -89,6 +90,7 @@ const annualReport = computed(() => {
       if (amountCents)
         revenues.push({
           code: account.code,
+          reknr: account.reknr,
           name: account.name,
           amount: amountCents / 100,
         });
@@ -97,15 +99,16 @@ const annualReport = computed(() => {
       if (amountCents)
         costs.push({
           code: account.code,
+          reknr: account.reknr,
           name: account.name,
           amount: amountCents / 100,
         });
     }
   }
 
-  balances.sort((a, b) => a.name.localeCompare(b.name, "nl"));
-  revenues.sort((a, b) => b.amount - a.amount);
-  costs.sort((a, b) => b.amount - a.amount);
+  balances.sort((left, right) => Number(left.reknr) - Number(right.reknr));
+  revenues.sort((left, right) => Number(left.reknr) - Number(right.reknr));
+  costs.sort((left, right) => Number(left.reknr) - Number(right.reknr));
 
   const assets = balances.filter((item) => item.normalSide === "debit");
   const liabilities = balances.filter((item) => item.normalSide === "credit");
@@ -270,6 +273,125 @@ async function requestVatQuarterClose() {
       Rapportages
     </h1>
   </div>
+  <section
+    class="vat-panel text-(--color-primary) panel m-auto mb-5 max-w-6xl rounded-xl border border-slate-200/80 bg-white p-5">
+    <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <p class="text-(--color-primary) text-2xl font-semibold">
+          BTW-kwartaalstaat {{ overview.vatReport.quarterLabel }}
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <label class="flex items-center gap-2 text-base">
+          Periode
+          <select
+            v-model="vatPeriodKey"
+            class="rounded-md border border-slate-300 bg-white px-2 py-2">
+            <option
+              v-for="period in vatPeriodOptions"
+              :key="period.key"
+              :value="period.key">
+              {{ period.label }}
+            </option>
+          </select>
+        </label>
+        <button
+          class="primary-button rounded-lg border px-4 py-2 text-base font-semibold transition disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="!canCloseVatQuarter"
+          @click="requestVatQuarterClose">
+          {{
+            vatCloseSaving
+              ? "Bezig met afsluiten…"
+              : overview.vatReport.closed
+                ? "Kwartaal afgesloten"
+                : "Sluit kwartaal af"
+          }}
+        </button>
+      </div>
+    </div>
+
+    <div class="overflow-x-auto">
+      <table class="min-w-232 w-full text-base">
+        <thead>
+          <tr class="border-b border-slate-200 text-left text-base">
+            <th class="py-2 pr-4 font-bold">Omschrijving</th>
+            <th class="px-4 py-2 text-right font-bold">Omzet</th>
+            <th class="px-4 py-2 text-right font-bold">BTW</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="border-b border-slate-100">
+            <td class="py-2 pr-4">Omzet hoog (21%)</td>
+            <td class="px-4 py-2 text-right">
+              {{
+                displayRoundedAmount(overview.vatReport.salesHighBaseRounded)
+              }}
+            </td>
+            <td class="px-4 py-2 text-right">
+              {{ displayRoundedAmount(overview.vatReport.salesHighVatRounded) }}
+            </td>
+          </tr>
+          <tr class="border-b border-slate-100">
+            <td class="py-2 pr-4">Omzet laag (9%)</td>
+            <td class="px-4 py-2 text-right">
+              {{ displayRoundedAmount(overview.vatReport.salesLowBaseRounded) }}
+            </td>
+            <td class="px-4 py-2 text-right">
+              {{ displayRoundedAmount(overview.vatReport.salesLowVatRounded) }}
+            </td>
+          </tr>
+          <tr class="border-b border-slate-900">
+            <td class="py-2 pr-4">BTW te vorderen</td>
+            <td class="px-4 py-2 text-right"></td>
+            <td class="px-4 py-2 text-right"></td>
+            <td class="px-4 py-2 text-right">
+              {{
+                displayRoundedAmount(overview.vatReport.recoverableVatRounded)
+              }}
+            </td>
+          </tr>
+          <tr class="border-b border-t border-slate-900 font-semibold">
+            <td class="py-3 pr-4">
+              {{
+                overview.vatReport.netVatRounded < 0
+                  ? "Eindbedrag te ontvangen"
+                  : "Eindbedrag af te dragen"
+              }}
+            </td>
+            <td class="px-4 py-3 text-right">
+              {{
+                displayRoundedAmount(overview.vatReport.salesBaseTotalRounded)
+              }}
+            </td>
+            <td class="px-4 py-3 text-right">—</td>
+            <td class="px-4 py-3 text-right">
+              {{ displayRoundedAmount(overview.vatReport.netVatRounded) }}
+            </td>
+            <td class="py-3 pl-4 text-right">—</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="mt-3 flex justify-between text-base">
+      <p
+        class="" :class="
+          Math.abs(overview.vatReport.reconciliationDifferenceCents) > 10
+            ? 'text-red-700'
+            : 'text-(--color-primary)'
+        ">
+        {{ vatClosingStatus }}
+      </p>
+      <p class="">
+        De bedragen overnemen in het formulier op de
+        <a
+          href="https://mijnzakelijk.belastingdienst.nl/tmx-aik-web/inloggen?flowId=uskvbxNknt"
+          target="_blank"
+          class="text-(--color-primary) underline"
+          >website van de belastingdienst</a
+        >
+      </p>
+    </div>
+  </section>
 
   <section
     class="annual-report text-(--color-primary) panel m-auto mb-5 max-w-6xl rounded-xl border border-slate-200/80 bg-white">
@@ -593,123 +715,4 @@ async function requestVatQuarterClose() {
     </div>
   </section>
 
-  <section
-    class="vat-panel text-(--color-primary) panel m-auto mb-5 max-w-6xl rounded-xl border border-slate-200/80 bg-white p-5">
-    <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <p class="text-(--color-primary) text-2xl font-semibold">
-          BTW-kwartaalstaat {{ overview.vatReport.quarterLabel }}
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <label class="flex items-center gap-2 text-base">
-          Periode
-          <select
-            v-model="vatPeriodKey"
-            class="rounded-md border border-slate-300 bg-white px-2 py-2">
-            <option
-              v-for="period in vatPeriodOptions"
-              :key="period.key"
-              :value="period.key">
-              {{ period.label }}
-            </option>
-          </select>
-        </label>
-        <button
-          class="primary-button rounded-lg border px-4 py-2 text-base font-semibold transition disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="!canCloseVatQuarter"
-          @click="requestVatQuarterClose">
-          {{
-            vatCloseSaving
-              ? "Bezig met afsluiten…"
-              : overview.vatReport.closed
-                ? "Kwartaal afgesloten"
-                : "Sluit kwartaal af"
-          }}
-        </button>
-      </div>
-    </div>
-
-    <div class="overflow-x-auto">
-      <table class="min-w-232 w-full text-base">
-        <thead>
-          <tr class="border-b border-slate-200 text-left text-base">
-            <th class="py-2 pr-4 font-bold">Omschrijving</th>
-            <th class="px-4 py-2 text-right font-bold">Omzet</th>
-            <th class="px-4 py-2 text-right font-bold">BTW</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr class="border-b border-slate-100">
-            <td class="py-2 pr-4">Omzet hoog (21%)</td>
-            <td class="px-4 py-2 text-right">
-              {{
-                displayRoundedAmount(overview.vatReport.salesHighBaseRounded)
-              }}
-            </td>
-            <td class="px-4 py-2 text-right">
-              {{ displayRoundedAmount(overview.vatReport.salesHighVatRounded) }}
-            </td>
-          </tr>
-          <tr class="border-b border-slate-100">
-            <td class="py-2 pr-4">Omzet laag (9%)</td>
-            <td class="px-4 py-2 text-right">
-              {{ displayRoundedAmount(overview.vatReport.salesLowBaseRounded) }}
-            </td>
-            <td class="px-4 py-2 text-right">
-              {{ displayRoundedAmount(overview.vatReport.salesLowVatRounded) }}
-            </td>
-          </tr>
-          <tr class="border-b border-slate-900">
-            <td class="py-2 pr-4">BTW te vorderen</td>
-            <td class="px-4 py-2 text-right"></td>
-            <td class="px-4 py-2 text-right"></td>
-            <td class="px-4 py-2 text-right">
-              {{
-                displayRoundedAmount(overview.vatReport.recoverableVatRounded)
-              }}
-            </td>
-          </tr>
-          <tr class="border-b border-t border-slate-900 font-semibold">
-            <td class="py-3 pr-4">
-              {{
-                overview.vatReport.netVatRounded < 0
-                  ? "Eindbedrag te ontvangen"
-                  : "Eindbedrag af te dragen"
-              }}
-            </td>
-            <td class="px-4 py-3 text-right">
-              {{
-                displayRoundedAmount(overview.vatReport.salesBaseTotalRounded)
-              }}
-            </td>
-            <td class="px-4 py-3 text-right">—</td>
-            <td class="px-4 py-3 text-right">
-              {{ displayRoundedAmount(overview.vatReport.netVatRounded) }}
-            </td>
-            <td class="py-3 pl-4 text-right">—</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <div class="mt-3 flex justify-between text-base">
-      <p
-        class="" :class="
-          Math.abs(overview.vatReport.reconciliationDifferenceCents) > 10
-            ? 'text-red-700'
-            : 'text-(--color-primary)'
-        ">
-        {{ vatClosingStatus }}
-      </p>
-      <p class="">
-        De bedragen overnemen in het formulier op de
-        <a
-          href="https://mijnzakelijk.belastingdienst.nl/tmx-aik-web/inloggen?flowId=uskvbxNknt"
-          target="_blank"
-          class="text-(--color-primary) underline"
-          >website van de belastingdienst</a
-        >
-      </p>
-    </div>
-  </section>
 </template>

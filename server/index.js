@@ -3490,14 +3490,23 @@ async function savePurchaseInvoice(req, res) {
         vat.externe_verplicht || vatId === creditorId ||
         !validVatSetting
       )) ||
-      normalizedLines.some((line) =>
-        line.accountId === creditorId || (vatCents > 0 && line.accountId === vatId) ||
-        byId.get(line.accountId)?.externe_verplicht ||
-        byId.get(line.accountId)?.normale_zijde !== "debit",
-      )
+      normalizedLines.some((line) => {
+        const account = byId.get(line.accountId);
+        const isPrivateAccount = account?.rekeningcode === "PRIV";
+        return (
+          line.accountId === creditorId ||
+          (vatCents > 0 && line.accountId === vatId) ||
+          account?.externe_verplicht ||
+          (isPrivateAccount
+            ? account.categorie !== "BALANS" ||
+              account.normale_zijde !== "credit" ||
+              line.rate !== 0
+            : account?.normale_zijde !== "debit")
+        );
+      })
     ) {
       await connection.rollback();
-      return res.status(400).json({ fout: "Controleer de actieve kosten-, btw-verzamel- en crediteurenrekeningen." });
+      return res.status(400).json({ fout: "Controleer de actieve kosten-, privé-, btw-verzamel- en crediteurenrekeningen." });
     }
     const number = factuurnummer.trim();
     let invoiceId = id;
