@@ -180,16 +180,16 @@ const sortedLedgerRows = computed(() => {
       </div>
       <div class="flex flex-row items-center gap-2">
         <label
-          class="border-(--color-border) bg-(--color-input-bg) flex h-9 items-center gap-2 rounded-lg border px-2.5">
+          class="border-(--color-border) bg-(--color-input-bg) flex h-8 items-center gap-2 rounded-lg border px-1.5">
           <Search :size="14" class="text-(--color-primary)" />
           <input
             v-model="journalQuery"
-            class="placeholder:text-(--color-placeholder) text-(--color-primary) w-40 border-0 bg-transparent text-lg outline-none"
+            class="placeholder:text-(--color-placeholder) text-(--color-primary) w-40 border-0 bg-transparent text-base outline-none"
             placeholder="Zoek transacties"
             aria-label="Zoek transacties" />
         </label>
         <button
-          class="primary-button text-(--color-surface) border-(--color-border) flex h-10 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
+          class="primary-button text-(--color-surface) border-(--color-border) flex h-8 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
           @click="
             resetJournalForm();
             showJournalModal = true;
@@ -208,37 +208,24 @@ const sortedLedgerRows = computed(() => {
         class="min-h-0 flex-1 px-0"
         table-class="transaction-table min-w-[1280px] bg-(--color-table-background)">
         <colgroup>
-          <col class="w-[8%]" />
-          <col class="w-[4%]" />
-          <col class="w-[3%]" />
-          <col class="w-[30%]" />
-          <col class="w-[6%]" />
-          <col class="w-[5%]" />
-          <col class="w-[6%]" />
-          <col class="w-[5%]" />
-          <col class="w-[6%]" />
-          <col class="w-[6%]" />
-          <col class="w-[5%]" />
-          <col class="w-[5%]" />
-          <col class="w-[2%]" />
         </colgroup>
 
-        <thead class="sticky top-0 z-10 px-2">
-          <tr class="bg-(--color-table-header) px-2">
+        <thead class="sticky top-0 z-10 px-1">
+          <tr class="bg-(--color-table-header) px-1">
             <th :aria-sort="ariaSort('date')">
-              <button type="button" class="font-semibold" @click="sortBy('date')">
+              <button type="button" class="px-1 pl-5 font-semibold" @click="sortBy('date')">
                 DATUM
                 <span aria-hidden="true">{{ sortIndicator("date") }}</span>
               </button>
             </th>
             <th :aria-sort="ariaSort('code')">
-              <button type="button" class="font-semibold" @click="sortBy('code')">
+              <button type="button" class="ml-2 font-semibold" @click="sortBy('code')">
                 CD
                 <span aria-hidden="true">{{ sortIndicator("code") }}</span>
               </button>
             </th>
             <th :aria-sort="ariaSort('sequence')">
-              <button type="button" class="font-semibold" @click="sortBy('sequence')">
+              <button type="button" class="ml-2 font-semibold" @click="sortBy('sequence')">
                 #
                 <span aria-hidden="true">{{ sortIndicator("sequence") }}</span>
               </button>
@@ -246,14 +233,14 @@ const sortedLedgerRows = computed(() => {
             <th :aria-sort="ariaSort('description')">
               <button
                 type="button"
-                class="font-semibold"
+                class="ml-2 font-semibold"
                 @click="sortBy('description')">
                 OMSCHRIJVING
                 <span aria-hidden="true">{{ sortIndicator("description") }}</span>
               </button>
             </th>
             <th :aria-sort="ariaSort('debitAccount')">
-              <button type="button" class="font-semibold" @click="sortBy('debitAccount')">
+              <button type="button" class="ml-2 font-semibold" @click="sortBy('debitAccount')">
                 NAAR
                 <span aria-hidden="true">{{ sortIndicator("debitAccount") }}</span>
               </button>
@@ -268,7 +255,7 @@ const sortedLedgerRows = computed(() => {
               </button>
             </th>
             <th :aria-sort="ariaSort('creditAccount')">
-              <button type="button" class="font-semibold" @click="sortBy('creditAccount')">
+              <button type="button" class="ml-2 font-semibold" @click="sortBy('creditAccount')">
                 VAN
                 <span aria-hidden="true">{{ sortIndicator("creditAccount") }}</span>
               </button>
@@ -276,7 +263,7 @@ const sortedLedgerRows = computed(() => {
             <th :aria-sort="ariaSort('credit')">
               <button
                 type="button"
-                class="ml-auto flex items-center justify-end gap-1 pr-5 font-semibold"
+                class="flex justify-end gap-1 px-2 font-semibold"
                 @click="sortBy('credit')">
                 BEDRAG
                 <span aria-hidden="true">{{ sortIndicator("credit") }}</span>
@@ -289,7 +276,7 @@ const sortedLedgerRows = computed(() => {
               </button>
             </th>
             <th :aria-sort="ariaSort('reference')">
-              <button type="button" class="text-center" @click="sortBy('reference')">
+              <button type="button" class="pl-2 text-left" @click="sortBy('reference')">
                 FACTUUR
                 <span aria-hidden="true">{{ sortIndicator("reference") }}</span>
               </button>
@@ -297,16 +284,16 @@ const sortedLedgerRows = computed(() => {
             <th :aria-sort="ariaSort('vatRate')">
               <button
                 type="button"
-                class="ml-auto flex items-center justify-end gap-1 pr-5 font-semibold"
+                class="ml-auto flex items-center justify-end gap-1 px-1 font-semibold"
                 @click="sortBy('vatRate')">
-                BTW%
+                %
                 <span aria-hidden="true">{{ sortIndicator("vatRate") }}</span>
               </button>
             </th>
             <th :aria-sort="ariaSort('vatAmount')">
               <button
                 type="button"
-                class="ml-auto flex items-center justify-end gap-1 font-semibold"
+                class="flex items-center justify-end gap-1 px-1 font-semibold"
                 @click="sortBy('vatAmount')">
                 BTW
                 <span aria-hidden="true">{{ sortIndicator("vatAmount") }}</span>
@@ -325,23 +312,24 @@ const sortedLedgerRows = computed(() => {
               }"
               :data-ledger-key="!group.hasDetails && group.lines.some((line) => line.key === selectedRowKey) ? selectedRowKey : null"
               tabindex="-1">
-              <td>
+              <td class="">
                 <button
                   v-if="group.hasDetails"
                   type="button"
-                  class="mr-1 font-semibold"
+                  class="inline-block w-4 text-center font-semibold"
                   :aria-expanded="expandedEntries.has(group.number)"
                   :aria-label="`Details van boeking ${group.number} ${expandedEntries.has(group.number) ? 'inklappen' : 'uitklappen'}`"
                   @click="toggleDetails(group.number)">
                   {{ expandedEntries.has(group.number) ? "▾" : "▸" }}
                 </button>
+                <span v-else class="inline-block w-4" aria-hidden="true"></span>
                 {{ shortDate(group.date) }}
               </td>
-              <td class="font-medium">{{ group.code || "—" }}</td>
-              <td class="font-medium">{{ group.sequence ?? "—" }}</td>
-              <td class="max-w-57.5 truncate">{{ group.description }}</td>
+              <td class="px-1 text-center font-medium">{{ group.code || "" }}</td>
+              <td class="px-1 text-right font-medium">{{ group.sequence ?? "" }}</td>
+              <td class="max-w-57.5 truncate pl-2">{{ group.description }}</td>
               <template v-for="side in ['debit', 'credit']" :key="side">
-                <td class="whitespace-nowrap">
+                <td class="whitespace-nowrap px-1">
                   <template v-if="group[`${side}Lines`].length === 1">
                     <button
                       type="button"
@@ -357,13 +345,13 @@ const sortedLedgerRows = computed(() => {
                     class="font-medium underline"
                     :aria-expanded="expandedEntries.has(group.number)"
                     @click="toggleDetails(group.number)">
-                    Meerdere ({{ group[`${side}Lines`].length }})
+                    Meer ({{ group[`${side}Lines`].length }})
                   </button>
-                  <span v-else>—</span>
+                  <span v-else> </span>
                 </td>
-                <td class="text-right font-medium" :class="{ 'pr-4': side === 'debit' }">{{ group[side] ? money(group[side]) : "—" }}</td>
+                <td class="px-2 text-right font-medium">{{ group[side] ? money(group[side]) : "" }}</td>
               </template>
-              <td class="pl-4">
+              <td class="px-1">
                 <div class="flex flex-wrap gap-x-2">
                   <button
                     v-for="line in group.externalLines"
@@ -377,10 +365,10 @@ const sortedLedgerRows = computed(() => {
                   </button>
                 </div>
               </td>
-              <td class="text-center font-medium">{{ group.reference || "" }}</td>
-              <td class="text-right font-medium">{{ group.vatRate === "Gemengd" ? "Gemengd" : `${group.vatRate}%` }}</td>
-              <td class="text-right">{{ group.vatAmount ? money(group.vatAmount) : "—" }}</td>
-              <td class="pr-3 text-right">
+              <td class="px-1 text-left font-medium">{{ group.reference || "" }}</td>
+              <td class="px-1 text-right font-medium">{{ group.vatRate === "Gemengd" ? "mix" : `${group.vatRate}%` }}</td>
+              <td class="px-1 text-right">{{ group.vatAmount ? money(group.vatAmount) : "" }}</td>
+              <td class="px-1 text-right">
                 <span class="flex items-center justify-end gap-1">
                   <button
                     v-if="group.bankTransactionId"
@@ -430,23 +418,23 @@ const sortedLedgerRows = computed(() => {
                   'transaction-group-end': index === group.lines.length - 1,
                   'transaction-selected': line.key === selectedRowKey,
                 }">
-                <td colspan="3">Boekingsregel</td>
-                <td>{{ line.description }}</td>
+                <td class="px-1 text-center" colspan="3">Boekingsregel</td>
+                <td class="px-1">{{ line.description }}</td>
                 <template v-for="side in ['debit', 'credit']" :key="side">
-                  <td class="whitespace-nowrap">
+                  <td class="whitespace-nowrap px-1">
                     <template v-if="Number(line[side]) > 0 || (side === 'debit' && !Number(line.credit))">
                       <button
                         type="button"
-                        class="text-(--color-primary) hover:text-(--color-secondary) font-medium underline"
+                        class="text-(--color-primary) hover:bg-(--color-secondary) px-1 font-medium underline"
                         :aria-label="`Boekingen voor grootboekrekening ${line.account} bekijken`"
                         @click="openAccountEntries(line, $event)">
-                        {{ line.rekNr }} - {{ line.account }}
+                        {{ line.account }}
                       </button>
                     </template>
                   </td>
-                  <td class="text-right" :class="{ 'pr-4': side === 'debit' }">{{ line[side] ? money(line[side]) : "—" }}</td>
+                  <td class="text-right" :class="side === 'credit' ? 'px-2' : 'px-1 pr-4'">{{ line[side] ? money(line[side]) : "" }}</td>
                 </template>
-                <td class="pl-4">
+                <td class="">
                   <button
                     v-if="line.externalName"
                     type="button"
@@ -458,8 +446,8 @@ const sortedLedgerRows = computed(() => {
                   </button>
                 </td>
                 <td></td>
-                <td class="text-right">{{ line.vatRate === "Gemengd" ? "Gemengd" : `${line.vatRate}%` }}</td>
-                <td class="text-right">{{ line.vatAmount ? money(line.vatAmount) : "—" }}</td>
+                <td class="px-1 text-right">{{ line.vatRate === "Gemengd" ? "mix" : `${line.vatRate}%` }}</td>
+                <td class="px-1 text-right">{{ line.vatAmount ? money(line.vatAmount) : "" }}</td>
                 <td></td>
               </tr>
             </template>
@@ -517,7 +505,12 @@ const sortedLedgerRows = computed(() => {
 
 :deep(.transaction-table thead th),
 :deep(.transaction-table tbody .transaction-group-end td) {
-  border-bottom: 2px solid var(--color-table-border);
+  border-bottom: 1px solid var(--color-table-border);
+}
+
+:deep(.transaction-table th + th),
+:deep(.transaction-table td + td) {
+  border-left: 1px solid var(--color-slate-400);
 }
 
 :deep(.transaction-table tbody .transaction-selected td) {

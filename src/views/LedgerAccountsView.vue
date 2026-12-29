@@ -230,20 +230,20 @@ async function validateOpeningBalances() {
       <div class="flex flex-wrap items-center gap-2">
         <button
           v-if="!openingBalancesAvailable"
-          class="button h-10 rounded-lg border px-4 text-xs font-semibold disabled:opacity-60"
+          class="button h-8 rounded-lg border px-4 text-xs font-semibold disabled:opacity-60"
           :disabled="saving"
           @click="validateOpeningBalances">
           Beginstanden controleren en activeren
         </button>
         <button
-          class="primary-button text-(--color-surface) border-(--color-border) flex h-10 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
+          class="primary-button text-(--color-surface) border-(--color-border) flex h-8 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
           @click="openCreateLedgerAccountModal()">
           <Plus :size="16" /> Nieuwe rekening
         </button>
       </div>
       <div class="flex flex-row items-center gap-2">
         <label
-          class="border-(--color-border) bg-(--color-input-bg) flex h-9 items-center gap-2 rounded-lg border px-2.5">
+          class="border-(--color-border) bg-(--color-input-bg) flex h-8 items-center gap-2 rounded-lg border px-2">
           <Search :size="14" class="text-(--color-primary)" />
           <input
             v-model="search"
@@ -253,7 +253,7 @@ async function validateOpeningBalances() {
         </label>
         <select
           v-model="rubriekFilter"
-          class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) w-50 h-9 rounded-lg p-1 py-1 text-lg outline-none"
+          class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) w-50 h-8 rounded-lg p-1 py-1 text-lg outline-none"
           aria-label="Filter op rubriek">
           <option value="">Alle rubrieken</option>
           <option
@@ -265,7 +265,7 @@ async function validateOpeningBalances() {
         </select>
         <select
           v-model="categoryFilter"
-          class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) w-50 h-9 rounded-lg p-1 py-1 text-lg outline-none"
+          class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) w-50 h-8 rounded-lg p-1 py-1 text-lg outline-none"
           aria-label="Filter op categorie">
           <option value="">Alle categorieën</option>
           <option value="BALANS">Balans</option>
@@ -282,9 +282,11 @@ async function validateOpeningBalances() {
 
     <section
       class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
-      <DataTable class="min-h-0 flex-1 px-2" table-class="min-w-300">
-          <thead class="bg-(--color-table-background) sticky top-0 z-10">
-            <tr class="table-head border-(--color-border)">
+      <DataTable
+        class="min-h-0 flex-1 px-1"
+        table-class="ruled-table min-w-[1110px]">
+          <thead class="sticky top-0 z-10 px-0">
+            <tr class="bg-(--color-table-header) table-head">
               <th :aria-sort="ariaSort('reknr')">
                 <button
                   type="button"
@@ -386,8 +388,8 @@ async function validateOpeningBalances() {
               tabindex="-1"
               class="table-row cursor-pointer"
               @click="openAccountEntries(account, $event)">
-              <td class="border-t-(--color-border) font-medium text-slate-500">{{ account.reknr }}</td>
-              <td class="border-t-(--color-border) font-medium text-slate-500">
+              <td class="border-t-(--color-border) text-(--color-primary) font-medium">{{ account.reknr }}</td>
+              <td class="border-t-(--color-border) text-color-primary px-1 font-medium">
                 <button
                   type="button"
                   class="underline"
@@ -401,7 +403,7 @@ async function validateOpeningBalances() {
               <td>{{ account.group }}</td>
               <td>{{ account.normalSide === "debit" ? "Debet" : "Credit" }}</td>
               <td><span class="flex justify-center">{{ account.externalRequired ? "X" : "" }}</span></td>
-              <td>{{ openingBalancesAvailable ? money(account.beginningBalance) : "—" }}</td>
+              <td class="text-right">{{ openingBalancesAvailable ? money(account.beginningBalance) : "0" }}</td>
               <td class="text-right">
                 {{ money(balanceForAccount(account.id)) }}
               </td>

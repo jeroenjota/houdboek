@@ -6,7 +6,7 @@ defineProps({
 
 <template>
   <div class="data-table min-h-0 overflow-auto">
-    <table class="w-full text-left" :class="tableClass">
+    <table class="w-full text-left text-sm" :class="tableClass">
       <slot />
     </table>
   </div>

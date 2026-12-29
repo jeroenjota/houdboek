@@ -242,25 +242,16 @@ function showTransaction(key) {
     <section
       class="text-(--color-primary) bg-(--color-table-background) border-(--color-border) flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border">
       <DataTable
-        class="min-h-0 flex-1 px-2"
-        table-class="table-fixed min-w-[1100px]">
+        class="min-h-0 flex-1 px-0"
+        table-class="ruled-table min-w-[1100px]">
         <colgroup>
-          <col class="w-[17%]" />
-          <col class="w-[8%]" />
-          <col class="w-[12%]" />
-          <col class="w-[16%]" />
-          <col class="w-[8%]" />
-          <col class="w-[10%]" />
-          <col class="w-[10%]" />
-          <col class="w-[14%]" />
-          <col class="w-[5%]" />
         </colgroup>
         <thead class="bg-(--color-table-background) sticky top-0 z-10">
-          <tr class="table-head border-(--color-border)">
+          <tr class="bg-(--color-table-header) table-head">
             <th :aria-sort="ariaSort('name')">
               <button
                 type="button"
-                  class="font-semibold"
+                  class="px-1 font-semibold"
                   @click="sortBy('name')">
                   NAAM
                   <span aria-hidden="true">{{ sortIndicator("name") }}</span>
@@ -269,7 +260,7 @@ function showTransaction(key) {
               <th :aria-sort="ariaSort('type')">
                 <button
                   type="button"
-                  class="font-semibold"
+                  class="px-1 font-semibold"
                   @click="sortBy('type')">
                   TYPE
                   <span aria-hidden="true">{{ sortIndicator("type") }}</span>
@@ -278,7 +269,7 @@ function showTransaction(key) {
               <th :aria-sort="ariaSort('contact')">
                 <button
                   type="button"
-                  class="font-semibold"
+                  class="px-1 font-semibold"
                   @click="sortBy('contact')">
                   CONTACTPERSOON
                   <span aria-hidden="true">{{ sortIndicator("contact") }}</span>
@@ -287,7 +278,7 @@ function showTransaction(key) {
               <th :aria-sort="ariaSort('email')">
                 <button
                   type="button"
-                  class="font-semibold"
+                  class="px-1 font-semibold"
                   @click="sortBy('email')">
                   E-MAIL
                   <span aria-hidden="true">{{ sortIndicator("email") }}</span>
@@ -296,7 +287,7 @@ function showTransaction(key) {
               <th :aria-sort="ariaSort('phone')">
                 <button
                   type="button"
-                  class="font-semibold"
+                  class="px-1 font-semibold"
                   @click="sortBy('phone')">
                   TEL
                   <span aria-hidden="true">{{ sortIndicator("phone") }}</span>
@@ -305,7 +296,7 @@ function showTransaction(key) {
               <th :aria-sort="ariaSort('debit')">
                 <button
                   type="button"
-                  class="font-semibold"
+                  class="px-1 font-semibold"
                   @click="sortBy('debit')">
                   DEBET
                   <span aria-hidden="true">{{ sortIndicator("debit") }}</span>
@@ -314,7 +305,7 @@ function showTransaction(key) {
               <th :aria-sort="ariaSort('credit')">
                 <button
                   type="button"
-                  class="font-semibold"
+                  class="px-1 font-semibold"
                   @click="sortBy('credit')">
                   CREDIT
                   <span aria-hidden="true">{{ sortIndicator("credit") }}</span>
@@ -323,13 +314,13 @@ function showTransaction(key) {
               <th :aria-sort="ariaSort('balance')">
                 <button
                   type="button"
-                  class="font-semibold"
+                  class="px-1 font-semibold"
                   @click="sortBy('balance')">
                   SALDO
                   <span aria-hidden="true">{{ sortIndicator("balance") }}</span>
                 </button>
               </th>
-              <th>Acties</th>
+              <th></th>
             </tr>
           </thead>
           <tbody>
@@ -339,7 +330,7 @@ function showTransaction(key) {
               tabindex="-1"
               class="table-row cursor-pointer"
               @click="openExternalEntries(party, $event)">
-              <td class="font-medium text-slate-700">
+              <td class="px-1 font-medium text-slate-700">
                 <button
                   type="button"
                   class="underline"
@@ -348,24 +339,20 @@ function showTransaction(key) {
                   {{ party.naam }}
                 </button>
               </td>
-              <td>
+              <td class="px-1">
                 <span
                   class="status-pill"
-                  :class="
-                    party.relatietype === 'leverancier'
-                      ? 'pill-betaald'
-                      : 'pill-openstaand'
-                  ">
+>
                   {{ typeLabel(party.relatietype) }}
                 </span>
               </td>
-              <td>{{ party.contactpersoon || "—" }}</td>
-              <td>{{ party.emailadres || "—" }}</td>
-              <td>{{ party.telefoon || "—" }}</td>
-              <td class="text-right">{{ party.debit === undefined ? "—" : money(party.debit) }}</td>
-              <td class="text-right">{{ party.credit === undefined ? "—" : money(party.credit) }}</td>
-              <td class="text-right">{{ party.balance === undefined ? "—" : money(party.balance) }}</td>
-              <td class="pr-3 text-right">
+              <td class="px-1">{{ party.contactpersoon || "—" }}</td>
+              <td class="px-1">{{ party.emailadres || "—" }}</td>
+              <td class="px-1">{{ party.telefoon || "—" }}</td>
+              <td class="px-1 text-right">{{ party.debit === undefined ? "—" : money(party.debit) }}</td>
+              <td class="px-1 text-right">{{ party.credit === undefined ? "—" : money(party.credit) }}</td>
+              <td class="px-1 text-right">{{ party.balance === undefined ? "—" : money(party.balance) }}</td>
+              <td class="px-1 pr-3 text-right">
                 <button
                   class="table-action"
                   :aria-label="`Externe ${party.naam} aanpassen`"

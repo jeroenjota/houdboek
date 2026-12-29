@@ -44,6 +44,18 @@ h1, h2 {
   border-radius: 7px;
 }
 
+.ruled-table th,
+.ruled-table td {
+  padding-left: 0.25rem;
+  padding-right: 0.25rem;
+  border-bottom: 1px solid var(--color-table-border);
+}
+
+.ruled-table th + th,
+.ruled-table td + td {
+  border-left: 1px solid var(--color-slate-400);
+}
+
 ::selection {
   color: var(--color-surface);
   background-color: var(--color-background);
@@ -138,9 +150,19 @@ h1, h2 {
   }
 }
 
+.primary-button {
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+
+.primary-button:hover {
+  background: var(--color-hover);
+  color: var(--color-primary);
+}
+
 .button {
   transition-duration: 0.4s;
-  border-radius: 5px;
+  border-radius: 10px;
   border: 1px solid var(--color-border);
   background: darkgreen;
   font-size: 10px;

@@ -42,6 +42,7 @@ import { isInFiscalYear } from "./fiscalYear.mjs";
 import { eligibleInvoiceAccounts, eligibleSalesAccounts } from "./salesAccounts.mjs";
 import { maxEmailAttachmentBytes, maxEmailAttachments } from "./invoiceAttachments.mjs";
 import { invoiceEmailMessage, invoiceReminderMessage, updateInvoiceAttachmentMessage } from "./invoiceEmail.mjs";
+import { readBankXmlArchive } from "./bankArchive.mjs";
 
 const route = useRoute();
 const router = useRouter();
@@ -321,8 +322,8 @@ const roundMoney = (value) =>
   (Math.sign(value) * Math.round(Math.abs(value) * 100)) / 100;
 const shortDate = (value) =>
   new Intl.DateTimeFormat("nl-NL", {
-    day: "numeric",
-    month: "short",
+    day: "2-digit",
+    month: "2-digit",
     year: "numeric",
   }).format(new Date(`${value}T00:00:00`));
 const statusClass = (status) => status.toLowerCase().replaceAll(" ", "-");
@@ -2443,7 +2444,7 @@ async function unlinkBankInvoiceAllocation(transaction) {
   }
 }
 
-async function importBankXml(xml) {
+function parseBankXml(xml) {
   const document = new DOMParser().parseFromString(xml, "application/xml");
   if (document.querySelector("parsererror")) {
     throw new Error("Het bestand bevat geen geldige XML.");
@@ -2544,6 +2545,10 @@ async function importBankXml(xml) {
     throw new Error("Er zijn geen transacties gevonden in dit bestand.");
   }
 
+  return importedTransactions;
+}
+
+async function saveBankTransactions(importedTransactions) {
   const result = await apiRequest("/banktransacties/import", {
     method: "POST",
     body: JSON.stringify({ transacties: importedTransactions }),
@@ -2554,6 +2559,15 @@ async function importBankXml(xml) {
     skipped: result.overgeslagen,
     supplemented: result.aangevuld,
   };
+}
+
+async function importBankXml(xml) {
+  return saveBankTransactions(parseBankXml(xml));
+}
+
+async function importBankZip(file) {
+  const xmlFiles = readBankXmlArchive(new Uint8Array(await file.arrayBuffer()));
+  return saveBankTransactions(xmlFiles.flatMap(parseBankXml));
 }
 
 function buildBankProcessingLines(transaction, draft, bankAccountCode) {
@@ -3797,6 +3811,7 @@ provide("bookkeeping", {
   addJournalEntry,
   closeVatQuarter,
   importBankXml,
+  importBankZip,
   buildBankProcessingLines,
   saveBankProcessingRow,
   bookBankTransaction,

@@ -43,6 +43,7 @@ const {
   shortDate,
   notify,
   importBankXml,
+  importBankZip,
   openCreateExternalModal,
   linkBankCounterparty,
   bookBankTransaction,
@@ -449,12 +450,14 @@ async function deleteBankTransaction(transaction) {
   }
 }
 
-async function handleBankXmlFile(event) {
+async function handleBankFile(event) {
   const file = event.target.files?.[0];
   if (!file) return;
 
   try {
-    const result = await importBankXml(await file.text());
+    const result = file.name.toLowerCase().endsWith(".zip")
+      ? await importBankZip(file)
+      : await importBankXml(await file.text());
     const messages = [
       result.added
         ? `${result.added} transactie(s) ingelezen`
@@ -471,7 +474,7 @@ async function handleBankXmlFile(event) {
     if (!processingUnavailable.value) showProcessBankModal.value = true;
     else notify("Bankregels ingelezen, maar het verwerkingsscherm is niet beschikbaar zolang de boekhoudgegevens niet zijn geladen.");
   } catch (error) {
-    notify(`XML import mislukt: ${error.message}`);
+    notify(`Bankimport mislukt: ${error.message}`);
   } finally {
     event.target.value = "";
   }
@@ -515,24 +518,15 @@ async function handleBankXmlFile(event) {
         </button>
       </div>
       <div class="flex flex-col items-end gap-1 lg:justify-self-end">
-        <div class="flex shrink-0 items-center gap-2">
-          <h2 class="whitespace-nowrap text-xs font-semibold">
-            Geïmporteerde regels
-          </h2>
-          <span
-            class="bg-(--color-input-bg) rounded-full px-2 py-0.5 text-xs text-slate-600">
-            {{ yearBankEntries.length }}
-          </span>
-        </div>
         <label
           class="primary-button text-(--color-surface) border-(--color-border) flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-lg border px-3 text-xs font-semibold">
           <input
             class="sr-only"
             type="file"
-            accept=".xml,application/xml,text/xml"
-            @change="handleBankXmlFile" />
+            accept=".xml,.zip,application/xml,text/xml,application/zip"
+            @change="handleBankFile" />
           <ArrowDownLeft :size="15" />
-          Importeer XML
+          Importeer XML of ZIP
         </label>
       </div>
     </header>
@@ -552,8 +546,8 @@ async function handleBankXmlFile(event) {
       </div>
       <DataTable
         v-else-if="filteredBankImportEntries.length"
-        class="min-h-0 flex-1 px-2"
-        table-class="bank-table min-w-[1110px] table-fixed border-collapse border border-(--color-border)">
+        class="min-h-0 flex-1 px-0"
+        table-class="ruled-table bank-table min-w-[1110px] table-fixed">
         <colgroup>
           <col class="w-[8%]" />
           <col class="w-[4%]" />
@@ -568,8 +562,8 @@ async function handleBankXmlFile(event) {
           <col class="w-[5%]" />
           <col class="w-[6%]" />
         </colgroup>
-        <thead>
-          <tr class="table-head border border-slate-900">
+        <thead class="sticky top-0 z-10 px-1">
+          <tr class="bg-(--color-table-header) table-head">
             <th class="text-center" :aria-sort="ariaSort('date')">
               <button
                 type="button"
@@ -751,7 +745,7 @@ async function handleBankXmlFile(event) {
               <span v-if="transaction.status === 'nieuw'" class="inline-flex items-center gap-1">
                 <button
                   type="button"
-                  class="bg-teal-700 inline-flex h-6 items-center rounded-lg px-2 text-xs font-semibold text-white"
+                  class="inline-flex h-6 items-center rounded-lg bg-teal-700 px-2 text-xs font-semibold text-white"
                   :disabled="removingBankId !== null"
                   :aria-label="`Journaalpost maken voor bankregel ${transaction.bank_referentie}`"
                   @click="bookBankTransaction(transaction)">
@@ -1038,15 +1032,3 @@ async function handleBankXmlFile(event) {
       :footer-right-text="`${filteredBankImportEntries.length} van ${yearBankEntries.length} bankregels`" />
   </div>
 </template>
-
-<style scoped>
-:deep(.bank-table th),
-:deep(.bank-table td) {
-  padding: 0.5rem;
-  border: 1px solid var(--color-slate-500);
-}
-
-:deep(.bank-table thead) {
-  box-shadow: 0 2px 0 var(--color-slate-800);
-}
-</style>
