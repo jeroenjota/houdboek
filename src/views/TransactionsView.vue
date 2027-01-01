@@ -4,7 +4,7 @@ import JournalEntriesModal from "../components/JournalEntriesModal.vue";
 import DataTable from "../components/DataTable.vue";
 import FooterInfo from "../components/FooterInfo.vue";
 import { Check, Pencil, Plus, Search, Trash2, Zap } from "@lucide/vue";
-import { compareJournalPositions } from "../journalSorting.js";
+import { compareJournalPositions } from "../journalSorting.mjs";
 import { groupJournalRows } from "../journalOverview.js";
 
 const {

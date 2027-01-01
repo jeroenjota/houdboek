@@ -1,5 +1,6 @@
 import "dotenv/config";
 import mysql from "mysql2/promise";
+import { guardVatPeriods } from "./vatPeriodLock.js";
 
 export const pool = mysql.createPool({
   host: process.env.DB_HOST || "127.0.0.1",
@@ -13,3 +14,6 @@ export const pool = mysql.createPool({
   decimalNumbers: true,
   dateStrings: ["DATE"],
 });
+
+const getConnection = pool.getConnection.bind(pool);
+pool.getConnection = async () => guardVatPeriods(await getConnection());

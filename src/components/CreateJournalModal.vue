@@ -119,7 +119,7 @@ function runningBalance(accountCode, lineIndex) {
         <form class="space-y-5" @submit.prevent="addJournalEntry">
           <div
             class="grid grid-cols-1 gap-4"
-            :class="activeBankImportId === null ? 'sm:grid-cols-6' : 'sm:grid-cols-5'">
+            :class="activeBankImportId === null && !editingBookNumber ? 'sm:grid-cols-6' : editingBookNumber && activeBankImportId === null ? 'sm:grid-cols-7' : 'sm:grid-cols-5'">
             <label class="form-label"
               >Datum<input
                 v-model="journalForm.date"
@@ -142,6 +142,15 @@ function runningBalance(accountCode, lineIndex) {
                 :readonly="editingBankImportId !== null"
                 class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
                 placeholder="Bijv. D17"
+            /></label>
+            <label v-if="editingBookNumber" class="form-label"
+              >Volgnr.<input
+                v-model="journalForm.sequence"
+                type="number"
+                min="1"
+                step="1"
+                :required="editingBankImportId !== null"
+                class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary)"
             /></label>
             <label class="form-label"
               >Referentie<input

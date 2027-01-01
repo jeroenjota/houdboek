@@ -3,7 +3,7 @@ import { computed, inject, nextTick, ref, watch } from "vue";
 import { X } from "@lucide/vue";
 import DataTable from "./DataTable.vue";
 import FooterInfo from "./FooterInfo.vue";
-import { compareJournalPositions } from "../journalSorting.js";
+import { compareJournalPositions } from "../journalSorting.mjs";
 import { filterJournalEntriesByPeriod, totalJournalEntries } from "../journalOverview.js";
 
 const props = defineProps({

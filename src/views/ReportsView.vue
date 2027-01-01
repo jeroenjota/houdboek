@@ -7,9 +7,16 @@ const {
   ledgerAccounts,
   startDataLoading,
   startDataLoadError,
+  accountRoleSettingsLoading,
+  accountRoleSettingsLoadError,
   money,
   shortDate,
   closeVatQuarter,
+  filedVatReturns,
+  filedVatReturnsError,
+  loadFiledVatReturns,
+  markVatReturnFiled,
+  reopenVatQuarter,
   vatCloseSaving,
   accountRoleSettings,
   companyDetails,
@@ -17,7 +24,33 @@ const {
   externalBalances,
   debtorOpenTotal,
   creditorOpenTotal,
+  notify,
 } = inject("bookkeeping");
+
+const ledgerPdfLoading = ref(false);
+async function downloadLedgerPdf() {
+  ledgerPdfLoading.value = true;
+  try {
+    const year = accountRoleSettings.value.fiscalYear;
+    const response = await fetch(`/api/rapportages/grootboek.pdf?boekjaar=${encodeURIComponent(year)}`);
+    if (!response.ok) {
+      const body = await response.json();
+      throw new Error(body.fout || "De PDF kon niet worden gemaakt.");
+    }
+    const blob = await response.blob();
+    if (!blob.type.startsWith("application/pdf")) throw new Error("De server gaf geen PDF terug.");
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `grootboek-${year}.pdf`;
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    notify(`Grootboek-PDF downloaden mislukt: ${error.message}`);
+  } finally {
+    ledgerPdfLoading.value = false;
+  }
+}
 
 const dateKey = (value) => String(value ?? "").slice(0, 10);
 const euWhole = new Intl.NumberFormat("nl-NL", {
@@ -52,6 +85,8 @@ const annualReport = computed(() => {
     let creditCents = 0;
     for (const entry of ledgerEntries.value) {
       if (!dateKey(entry.date).startsWith(`${year}-`)) continue;
+      // De winst- en verliesrekening toont de bedragen van vóór de jaarafsluiting.
+      if (account.category === "W&V" && entry.number === `JAAR-${year}`) continue;
       for (const line of entry.lines ?? []) {
         if (line.account !== account.code) continue;
         debitCents += Math.round(Number(line.debit || 0) * 100);
@@ -265,14 +300,62 @@ async function requestVatQuarterClose() {
     return;
   await closeVatQuarter(report);
 }
+
+loadFiledVatReturns();
+const vatReturnFiled = computed(() =>
+  Boolean(filedVatReturns.value?.includes(overview.value.vatReport.closingBookNumber)),
+);
+const isLatestClosedVatQuarter = computed(() => {
+  const index = (number) => {
+    const match = /^BTW-Q([1-4])-(\d{4})$/.exec(number);
+    return match ? Number(match[2]) * 4 + Number(match[1]) : 0;
+  };
+  const current = index(overview.value.vatReport.closingBookNumber);
+  return !ledgerEntries.value.some((entry) => index(entry.number) > current);
+});
+
+async function requestVatReturnFiled() {
+  const report = overview.value.vatReport;
+  if (
+    !window.confirm(
+      `Is de aangifte ${report.quarterLabel} ingediend? Daarna kan de afsluiting niet meer ongedaan worden gemaakt.`,
+    )
+  )
+    return;
+  await markVatReturnFiled(report);
+}
+
+async function requestVatQuarterReopen() {
+  const report = overview.value.vatReport;
+  if (
+    !window.confirm(
+      `De afsluiting van ${report.quarterLabel} ongedaan maken? De afsluitboeking wordt verwijderd. Doe dit alleen als de aangifte nog niet is ingediend.`,
+    )
+  )
+    return;
+  await reopenVatQuarter(report);
+}
 </script>
 
 <template>
-  <div class="no-print mb-7">
+  <div class="no-print mb-4">
     <h1 class="text-center text-3xl font-semibold tracking-[-1.1px]">
       Rapportages
     </h1>
   </div>
+  <section class="no-print panel text-(--color-primary) m-auto mb-5 flex max-w-6xl flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white p-5">
+    <div>
+      <p class="text-primary text-xl font-semibold">Grootboek {{ accountRoleSettings.fiscalYear }}</p>
+      <p class="text-sm">Alle geboekte grootboekrekeningen, elk op een nieuwe pagina.</p>
+    </div>
+    <button
+      type="button"
+      class="button rounded-lg border px-4 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+      :disabled="Boolean(ledgerPdfLoading || startDataLoading || startDataLoadError || accountRoleSettingsLoading || accountRoleSettingsLoadError)"
+      @click="downloadLedgerPdf">
+      {{ ledgerPdfLoading ? "PDF maken…" : "Grootboek downloaden / PDF" }}
+    </button>
+  </section>
   <section
     class="vat-panel text-(--color-primary) panel m-auto mb-5 max-w-6xl rounded-xl border border-slate-200/80 bg-white p-5">
     <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
@@ -308,6 +391,32 @@ async function requestVatQuarterClose() {
           }}
         </button>
       </div>
+    </div>
+
+    <div
+      v-if="overview.vatReport.closed"
+      class="mb-4 flex flex-wrap items-center justify-end gap-2 text-sm">
+      <p v-if="filedVatReturnsError" role="alert" class="text-red-700">
+        {{ filedVatReturnsError }}
+      </p>
+      <p v-else-if="vatReturnFiled">Aangifte ingediend; de afsluiting is definitief.</p>
+      <template v-else-if="filedVatReturns">
+        <button
+          type="button"
+          class="button rounded-lg border px-3 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="vatCloseSaving || !isLatestClosedVatQuarter"
+          :title="isLatestClosedVatQuarter ? '' : 'Alleen het laatst afgesloten kwartaal kan ongedaan worden gemaakt.'"
+          @click="requestVatQuarterReopen">
+          Afsluiting ongedaan maken
+        </button>
+        <button
+          type="button"
+          class="primary-button rounded-lg border px-3 py-2 font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+          :disabled="vatCloseSaving"
+          @click="requestVatReturnFiled">
+          Aangifte ingediend
+        </button>
+      </template>
     </div>
 
     <div class="overflow-x-auto">
@@ -372,6 +481,11 @@ async function requestVatQuarterClose() {
         </tbody>
       </table>
     </div>
+    <p v-if="overview.vatReport.carryOverCents" class="mt-3 text-base">
+      Inclusief correctie eerdere kwartalen:
+      {{ money(Math.abs(overview.vatReport.carryOver)) }}
+      {{ overview.vatReport.carryOverCents < 0 ? "extra te vorderen" : "extra af te dragen" }}.
+    </p>
     <div class="mt-3 flex justify-between text-base">
       <p
         class="" :class="

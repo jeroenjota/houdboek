@@ -90,7 +90,7 @@ onUnmounted(() => {
         <div class="fiscal-year-preview-toolbar">
           <div>
             <h2 id="fiscal-year-preview-title">
-              Jaarafsluiting {{ preview.year }} — proefberekening
+              Jaarafsluiting {{ preview.year }} — {{ preview.finalized ? "definitief" : "proefberekening" }}
             </h2>
             <p>
               Gebruik Afdrukken en kies in de browserdialoog ‘Opslaan als PDF’.
@@ -133,7 +133,9 @@ onUnmounted(() => {
                 <strong>{{ companyDetails.bedrijfsnaam || "Administratie" }}</strong>
                 <p>Jaarafsluiting {{ preview.year }}</p>
               </div>
-              <div class="fiscal-year-preview-tag">Proefberekening</div>
+              <div class="fiscal-year-preview-tag">
+                {{ preview.finalized ? "Definitief" : "Proefberekening" }}
+              </div>
             </header>
 
             <h1>Jaarafsluiting {{ preview.year }}</h1>
@@ -142,11 +144,15 @@ onUnmounted(() => {
               <strong>{{ money(Number(preview.profit)) }}</strong>
               (positief is winst, negatief is verlies).
             </p>
-            <aside class="fiscal-year-preview-notice">
+            <aside v-if="preview.finalized" class="fiscal-year-preview-notice">
+              Resultaat en privésaldo zijn per 31-12-{{ preview.year }} naar de
+              vermogensrekening geboekt.
+            </aside>
+            <aside v-else class="fiscal-year-preview-notice">
               Het resultaat is verwerkt in de voorgestelde beginbalans op de
-              vermogensrekening. Het privésaldo blijft op de privérekening staan
-              en wordt niet automatisch verrekend. Het saldo na privé en resultaat
-              hieronder is uitsluitend een prognose. Deze proefberekening maakt geen boekingen.
+              vermogensrekening. Het privésaldo wordt pas bij het definitief
+              maken naar het vermogen geboekt. Het saldo na privé en resultaat
+              hieronder is een prognose. Deze proefberekening maakt geen boekingen.
             </aside>
 
             <h2>Privé en resultaat</h2>
@@ -160,7 +166,7 @@ onUnmounted(() => {
               </thead>
               <tbody>
                 <tr>
-                  <td>Privésaldo (niet verrekend)</td>
+                  <td>{{ preview.finalized ? "Privésaldo (na afboeking)" : "Privésaldo (niet verrekend)" }}</td>
                   <td>{{ privateAccount.code }} — {{ privateAccount.name }}</td>
                   <td>{{ closingBalance(privateOpeningBalance) }}</td>
                 </tr>
@@ -170,7 +176,7 @@ onUnmounted(() => {
                   <td>{{ money(Number(preview.profit)) }}</td>
                 </tr>
                 <tr>
-                  <td>Vermogen na privé en resultaat (prognose)</td>
+                  <td>Vermogen na privé en resultaat{{ preview.finalized ? "" : " (prognose)" }}</td>
                   <td>{{ resultAccount.code }} — {{ resultAccount.name }}</td>
                   <td>{{ closingBalance(projectedEquityBalance) }}</td>
                 </tr>

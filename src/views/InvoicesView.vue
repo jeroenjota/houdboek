@@ -56,7 +56,10 @@ const sortSettings = reactive({
 const activeSort = computed(() => sortSettings[invoiceType.value]);
 const invoiceColumns = computed(() => [
   { key: "number", label: "FACTUUR" },
-  { key: "party", label: invoiceType.value === "verkoop" ? "KLANT" : "LEVERANCIER" },
+  {
+    key: "party",
+    label: invoiceType.value === "verkoop" ? "KLANT" : "LEVERANCIER",
+  },
   { key: "date", label: "DATUM" },
   { key: "due", label: "VERVALDATUM" },
   { key: "amount", label: "BEDRAG" },
@@ -64,7 +67,8 @@ const invoiceColumns = computed(() => [
 ]);
 function sortBy(column) {
   if (activeSort.value.column === column) {
-    activeSort.value.direction = activeSort.value.direction === "asc" ? "desc" : "asc";
+    activeSort.value.direction =
+      activeSort.value.direction === "asc" ? "desc" : "asc";
   } else {
     activeSort.value.column = column;
     activeSort.value.direction = "asc";
@@ -92,17 +96,24 @@ function openReconstructedInvoice(invoice) {
   reconstructedForm.value = {
     ontvanger_email: invoice.email ?? "",
     vervaldatum: invoice.dueIso ?? "",
-    regels: invoice.lines.map((line) => ({ id: line.id, omschrijving: line.description })),
+    regels: invoice.lines.map((line) => ({
+      id: line.id,
+      omschrijving: line.description,
+    })),
   };
   reconstructedError.value = "";
 }
 function calculateReconstructedDueDate() {
   try {
-    if (accountRoleSettingsLoading.value || accountRoleSettingsLoadError.value) {
+    if (
+      accountRoleSettingsLoading.value ||
+      accountRoleSettingsLoadError.value
+    ) {
       throw new Error("De boekhoudinstellingen zijn niet beschikbaar.");
     }
     reconstructedForm.value.vervaldatum = invoiceDueDate(
-      reconstructedInvoice.value.dateIso, accountRoleSettings.value.paymentTermDays,
+      reconstructedInvoice.value.dateIso,
+      accountRoleSettings.value.paymentTermDays,
     );
     reconstructedError.value = "";
   } catch (error) {
@@ -170,10 +181,20 @@ const filteredPurchaseInvoices = computed(() => {
   );
 });
 const sortedSalesInvoices = computed(() =>
-  sortInvoices(filteredInvoices.value, "verkoop", sortSettings.verkoop.column, sortSettings.verkoop.direction),
+  sortInvoices(
+    filteredInvoices.value,
+    "verkoop",
+    sortSettings.verkoop.column,
+    sortSettings.verkoop.direction,
+  ),
 );
 const sortedPurchaseInvoices = computed(() =>
-  sortInvoices(filteredPurchaseInvoices.value, "inkoop", sortSettings.inkoop.column, sortSettings.inkoop.direction),
+  sortInvoices(
+    filteredPurchaseInvoices.value,
+    "inkoop",
+    sortSettings.inkoop.column,
+    sortSettings.inkoop.direction,
+  ),
 );
 const paidTotal = computed(() =>
   invoices.value
@@ -226,39 +247,39 @@ const openInvoiceCount = computed(
           </button>
         </div>
       </div>
-        <div class="flex gap-2">
-          <button
-            type="button"
-            class="primary-button text-(--color-surface) border-(--color-border) hover:bg-(--color-hover) flex h-10 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
-            :disabled="invoiceType === 'inkoop' && !!purchaseInvoicesLoadError"
-            @click="
-              if (invoiceType === 'verkoop') {
-                resetInvoiceForm();
-                showInvoiceModal = true;
-              } else {
-                editingPurchaseInvoice = null;
-                showPurchaseModal = true;
-              }
-            ">
-            <Plus :size="16" />
-            {{
-              invoiceType === "verkoop"
-                ? "Nieuwe verkoopfactuur"
-                : "Nieuwe inkoopfactuur"
-            }}
-          </button>
-          <button
-            v-if="invoiceType === 'verkoop'"
-            type="button"
-            class="primary-button text-(--color-surface) border-(--color-border) hover:bg-(--color-hover) flex h-10 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
-            @click="showPlatformTourBookingModal = true">
-            <Plus :size="15" />
-            Platformtourboeking
-          </button>
-        </div>
+      <div class="flex gap-2">
+        <button
+          type="button"
+          class="primary-button text-(--color-surface) border-(--color-border) hover:bg-(--color-hover) flex h-8 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
+          :disabled="invoiceType === 'inkoop' && !!purchaseInvoicesLoadError"
+          @click="
+            if (invoiceType === 'verkoop') {
+              resetInvoiceForm();
+              showInvoiceModal = true;
+            } else {
+              editingPurchaseInvoice = null;
+              showPurchaseModal = true;
+            }
+          ">
+          <Plus :size="16" />
+          {{
+            invoiceType === "verkoop"
+              ? "Nieuwe verkoopfactuur"
+              : "Nieuwe inkoopfactuur"
+          }}
+        </button>
+        <button
+          v-if="invoiceType === 'verkoop'"
+          type="button"
+          class="primary-button text-(--color-surface) border-(--color-border) hover:bg-(--color-hover) flex h-8 items-center gap-2 rounded-lg border px-4 text-xs font-semibold"
+          @click="showPlatformTourBookingModal = true">
+          <Plus :size="15" />
+          Platformtourboeking
+        </button>
+      </div>
       <div class="flex flex-wrap items-center gap-2">
         <label
-          class="border-(--color-border) bg-(--color-input-bg) flex h-9 items-center gap-2 rounded-lg border px-2.5">
+          class="border-(--color-border) bg-(--color-input-bg) flex h-8 items-center gap-2 rounded-lg border px-2.5">
           <Search :size="14" class="text-(--color-primary)" />
           <input
             v-model="activeQuery"
@@ -269,7 +290,7 @@ const openInvoiceCount = computed(
         <button
           type="button"
           v-if="invoiceType === 'verkoop'"
-          class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) hover:bg-(--color-hover) flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium"
+          class="text-(--color-primary) bg-(--color-input-bg) border-(--color-border) hover:bg-(--color-hover) flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium"
           @click="notify('Alle statussen worden getoond.')">
           <Filter :size="13" /> Filter
         </button>
@@ -281,7 +302,7 @@ const openInvoiceCount = computed(
         <div
           class="border-(--color-border) flex shrink-0 items-center gap-2 border-b px-5 py-3">
           <p class="text-(--color-primary) text-base font-semibold">
-            Aantal facturen dit boekjaar
+            Facturen dit boekjaar en openstaand uit eerdere jaren
           </p>
           <span
             class="bg-(--color-input-bg) text-primary rounded-full border px-2 py-0.5 text-xs">
@@ -295,9 +316,14 @@ const openInvoiceCount = computed(
                 v-for="column in invoiceColumns"
                 :key="column.key"
                 :aria-sort="ariaSort(column.key)">
-                <button type="button" class="font-semibold" @click="sortBy(column.key)">
+                <button
+                  type="button"
+                  class="font-semibold"
+                  @click="sortBy(column.key)">
                   {{ column.label }}
-                  <span aria-hidden="true">{{ sortIndicator(column.key) }}</span>
+                  <span aria-hidden="true">{{
+                    sortIndicator(column.key)
+                  }}</span>
                 </button>
               </th>
               <th class="text-right">Acties</th>
@@ -312,9 +338,9 @@ const openInvoiceCount = computed(
                 {{ invoice.number }}
               </td>
               <td>
-                <span class="flex items-center gap-2"
-                  >{{ invoice.customer }}</span
-                >
+                <span class="flex items-center gap-2">{{
+                  invoice.customer
+                }}</span>
               </td>
               <td>{{ invoice.date }}</td>
               <td>{{ invoice.due }}</td>
@@ -349,10 +375,16 @@ const openInvoiceCount = computed(
                     <Pencil :size="13" />
                   </button>
                   <button
-                    v-else-if="invoice.lines?.length && !invoice.isPlatformBooking"
+                    v-else-if="
+                      invoice.lines?.length && !invoice.isPlatformBooking
+                    "
                     class="table-action"
                     :aria-label="`Factuur ${invoice.number} aanpassen`"
-                    :title="invoice.status === 'Betaald' ? 'Factuur en afboekingen bekijken' : 'Factuur aanpassen'"
+                    :title="
+                      invoice.status === 'Betaald'
+                        ? 'Factuur en afboekingen bekijken'
+                        : 'Factuur aanpassen'
+                    "
                     @click="editInvoice(invoice.number)">
                     <Pencil :size="13" />
                   </button>
@@ -361,7 +393,11 @@ const openInvoiceCount = computed(
                     class="table-action text-[#a46e48]"
                     :disabled="invoice.status === 'Betaald'"
                     :aria-label="`Factuur ${invoice.number} verwijderen`"
-                    :title="invoice.status === 'Betaald' ? 'Ontkoppel eerst de betaling op de Bankpagina' : 'Factuur verwijderen'"
+                    :title="
+                      invoice.status === 'Betaald'
+                        ? 'Ontkoppel eerst de betaling op de Bankpagina'
+                        : 'Factuur verwijderen'
+                    "
                     @click="removeInvoice(invoice.number)">
                     <Trash2 :size="14" />
                   </button>
@@ -410,7 +446,8 @@ const openInvoiceCount = computed(
         </div>
       </section>
       <p class="mt-2 flex shrink-0 items-center gap-1.5 text-xs text-slate-100">
-        <CircleHelp :size="13" /> Afdrukken of opslaan als PDF gaat via de browser. Mailen verloopt via de ingestelde SMTP-server.
+        <CircleHelp :size="13" /> Afdrukken of opslaan als PDF gaat via de
+        browser. Mailen verloopt via de ingestelde SMTP-server.
       </p>
       <FooterInfo
         footer-title="Factuuroverzicht"
@@ -436,8 +473,8 @@ const openInvoiceCount = computed(
           v-if="purchaseInvoicesLoadError"
           class="m-4 rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs text-[#a46e48]">
           Inkoopfacturen konden niet worden geladen:
-          {{ purchaseInvoicesLoadError }}. Controleer of migraties 012 en 023 zijn
-          uitgevoerd en ververs de pagina.
+          {{ purchaseInvoicesLoadError }}. Controleer of migraties 012 en 023
+          zijn uitgevoerd en ververs de pagina.
         </p>
         <DataTable
           v-else
@@ -449,9 +486,14 @@ const openInvoiceCount = computed(
                 v-for="column in invoiceColumns"
                 :key="column.key"
                 :aria-sort="ariaSort(column.key)">
-                <button type="button" class="font-semibold" @click="sortBy(column.key)">
+                <button
+                  type="button"
+                  class="font-semibold"
+                  @click="sortBy(column.key)">
                   {{ column.label }}
-                  <span aria-hidden="true">{{ sortIndicator(column.key) }}</span>
+                  <span aria-hidden="true">{{
+                    sortIndicator(column.key)
+                  }}</span>
                 </button>
               </th>
               <th></th>
@@ -462,7 +504,10 @@ const openInvoiceCount = computed(
               v-for="invoice in sortedPurchaseInvoices"
               :key="invoice.id"
               class="table-row">
-              <td class="font-medium">{{ invoice.factuurnummer }}</td>
+              <td class="font-medium">
+                {{ invoice.factuurnummer }}
+                <span v-if="Number(invoice.totaal) < 0" class="text-xs font-normal">(creditnota)</span>
+              </td>
               <td>{{ invoice.leverancier_naam }}</td>
               <td>{{ shortDate(invoice.factuurdatum.slice(0, 10)) }}</td>
               <td>{{ shortDate(invoice.vervaldatum.slice(0, 10)) }}</td>
@@ -481,7 +526,11 @@ const openInvoiceCount = computed(
                 <button
                   class="table-action"
                   :aria-label="`Inkoopfactuur ${invoice.factuurnummer} aanpassen`"
-                  :title="invoice.betaaldatum ? 'Inkoopfactuur en afboekingen bekijken' : 'Inkoopfactuur aanpassen'"
+                  :title="
+                    invoice.betaaldatum
+                      ? 'Inkoopfactuur en afboekingen bekijken'
+                      : 'Inkoopfactuur aanpassen'
+                  "
                   @click="editPurchaseInvoice(invoice)">
                   <Pencil :size="13" />
                 </button>
@@ -489,7 +538,11 @@ const openInvoiceCount = computed(
                   class="table-action text-[#a46e48]"
                   :disabled="!!invoice.betaaldatum"
                   :aria-label="`Inkoopfactuur ${invoice.factuurnummer} verwijderen`"
-                  :title="invoice.betaaldatum ? 'Ontkoppel eerst de betaling op de Bankpagina' : 'Inkoopfactuur verwijderen'"
+                  :title="
+                    invoice.betaaldatum
+                      ? 'Ontkoppel eerst de betaling op de Bankpagina'
+                      : 'Inkoopfactuur verwijderen'
+                  "
                   @click="removePurchaseInvoice(invoice)">
                   <Trash2 :size="14" />
                 </button>
@@ -504,7 +557,8 @@ const openInvoiceCount = computed(
         </DataTable>
       </section>
       <p class="mt-2 text-xs text-slate-100">
-        Mogelijke bankbetalingen kun je op de Bankpagina controleren en bevestigen.
+        Mogelijke bankbetalingen kun je op de Bankpagina controleren en
+        bevestigen.
       </p>
       <FooterInfo
         footer-title="Inkoopfacturen"
@@ -518,7 +572,10 @@ const openInvoiceCount = computed(
     <CreatePlatformTourBookingModal
       :open="showPlatformTourBookingModal"
       @close="showPlatformTourBookingModal = false" />
-    <InvoicePreviewModal v-if="invoicePreview" :invoice="invoicePreview" @close="invoicePreview = null" />
+    <InvoicePreviewModal
+      v-if="invoicePreview"
+      :invoice="invoicePreview"
+      @close="invoicePreview = null" />
     <div
       v-if="reconstructedInvoice"
       class="modal-backdrop fixed inset-0 z-40 flex items-center justify-center p-4"
@@ -544,61 +601,99 @@ const openInvoiceCount = computed(
           {{ reconstructedInvoice.customer }} · {{ reconstructedInvoice.date }}
         </p>
         <p class="mt-1 text-sm">
-          Financiële wijzigingen zijn geblokkeerd bij een betaalde, gekoppelde of onbekende betaalstatus.
+          Financiële wijzigingen zijn geblokkeerd bij een betaalde, gekoppelde
+          of onbekende betaalstatus.
         </p>
         <form @submit.prevent="saveReconstructedDetails">
-        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label class="form-label">E-mailadres
-            <input v-model.trim="reconstructedForm.ontvanger_email" class="form-input" type="email" maxlength="255" />
-          </label>
-          <label class="form-label">Vervaldatum
-            <input v-model="reconstructedForm.vervaldatum" class="form-input" type="date" />
-          </label>
-        </div>
-        <button type="button" class="mt-2 text-xs underline" @click="calculateReconstructedDueDate">
-          Bereken vervaldatum vanaf boekdatum met ingestelde betaaltermijn
-        </button>
-        <table class="mt-4 w-full text-left">
-          <thead>
-            <tr>
-              <th>Omschrijving</th>
-              <th class="text-right">Bedrag</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="(line, index) in reconstructedInvoice.lines"
-              :key="index">
-              <td><input v-model.trim="reconstructedForm.regels[index].omschrijving" class="form-input" maxlength="255" required :aria-label="`Omschrijving regel ${index + 1}`" /></td>
-              <td class="text-right">{{ money(line.total) }}</td>
-            </tr>
-          </tbody>
-          <tfoot>
-            <tr>
-              <th>Totaal</th>
-              <th class="text-right">
-                {{ money(reconstructedInvoice.amount) }}
-              </th>
-            </tr>
-          </tfoot>
-        </table>
-        <p class="mt-4 text-sm">Omschrijvingen op de oorspronkelijke journaalpost blijven ongewijzigd.</p>
-        <p v-if="reconstructedInvoice.paymentDate" class="mt-1 text-sm">
-          Betaald op {{ shortDate(reconstructedInvoice.paymentDate) }}.
-        </p>
-        <p v-if="reconstructedError" role="alert" class="mt-2 text-sm text-[#a46e48]">{{ reconstructedError }}</p>
-        <div class="mt-4 flex flex-wrap justify-end gap-2">
+          <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label class="form-label"
+              >E-mailadres
+              <input
+                v-model.trim="reconstructedForm.ontvanger_email"
+                class="form-input"
+                type="email"
+                maxlength="255" />
+            </label>
+            <label class="form-label"
+              >Vervaldatum
+              <input
+                v-model="reconstructedForm.vervaldatum"
+                class="form-input"
+                type="date" />
+            </label>
+          </div>
           <button
-            v-if="!['paid', 'unknown'].includes(reconstructedInvoice.statusCode)"
             type="button"
-            class="button"
-            @click="editInvoice(reconstructedInvoice.number); reconstructedInvoice = null">
-            Financieel aanpassen
+            class="mt-2 text-xs underline"
+            @click="calculateReconstructedDueDate">
+            Bereken vervaldatum vanaf boekdatum met ingestelde betaaltermijn
           </button>
-          <button type="submit" class="primary-button h-9 rounded-lg px-4 text-xs font-semibold" :disabled="savingReconstructed">
-            {{ savingReconstructed ? "Opslaan..." : "Factuurgegevens opslaan" }}
-          </button>
-        </div>
+          <table class="mt-4 w-full text-left">
+            <thead>
+              <tr>
+                <th>Omschrijving</th>
+                <th class="text-right">Bedrag</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(line, index) in reconstructedInvoice.lines"
+                :key="index">
+                <td>
+                  <input
+                    v-model.trim="reconstructedForm.regels[index].omschrijving"
+                    class="form-input"
+                    maxlength="255"
+                    required
+                    :aria-label="`Omschrijving regel ${index + 1}`" />
+                </td>
+                <td class="text-right">{{ money(line.total) }}</td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <th>Totaal</th>
+                <th class="text-right">
+                  {{ money(reconstructedInvoice.amount) }}
+                </th>
+              </tr>
+            </tfoot>
+          </table>
+          <p class="mt-4 text-sm">
+            Omschrijvingen op de oorspronkelijke journaalpost blijven
+            ongewijzigd.
+          </p>
+          <p v-if="reconstructedInvoice.paymentDate" class="mt-1 text-sm">
+            Betaald op {{ shortDate(reconstructedInvoice.paymentDate) }}.
+          </p>
+          <p
+            v-if="reconstructedError"
+            role="alert"
+            class="mt-2 text-sm text-[#a46e48]">
+            {{ reconstructedError }}
+          </p>
+          <div class="mt-4 flex flex-wrap justify-end gap-2">
+            <button
+              v-if="
+                !['paid', 'unknown'].includes(reconstructedInvoice.statusCode)
+              "
+              type="button"
+              class="button"
+              @click="
+                editInvoice(reconstructedInvoice.number);
+                reconstructedInvoice = null;
+              ">
+              Financieel aanpassen
+            </button>
+            <button
+              type="submit"
+              class="primary-button h-9 rounded-lg px-4 text-xs font-semibold"
+              :disabled="savingReconstructed">
+              {{
+                savingReconstructed ? "Opslaan..." : "Factuurgegevens opslaan"
+              }}
+            </button>
+          </div>
         </form>
       </section>
     </div>

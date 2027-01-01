@@ -491,9 +491,9 @@ async function handleBankFile(event) {
           Selecteer
           <select
             v-model="bankStatusFilter"
-            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) max-w-32 h-8"
+            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) max-w-42 h-8"
             aria-label="Filter banktransacties op status">
-            <option value="all">Alle bankregels</option>
+            <option value="all">Alle</option>
             <option value="nieuw">Nog te boeken</option>
             <option value="geboekt">Geboekt</option>
           </select>
@@ -506,7 +506,7 @@ async function handleBankFile(event) {
             id="bank-search"
             v-model="bankSearchQuery"
             type="search"
-            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) max-w-28 h-8 w-full"
+            class="form-input bg-(--color-input-bg) border-(--color-border) text-(--color-primary) max-w-36 h-8 w-full"
             placeholder="Zoek…" />
         </label>
         <button
@@ -550,7 +550,7 @@ async function handleBankFile(event) {
         table-class="ruled-table bank-table min-w-[1110px] table-fixed">
         <colgroup>
           <col class="w-[8%]" />
-          <col class="w-[4%]" />
+          <col class="w-[5%]" />
           <col class="w-[2%]" />
           <col class="w-[25%]" />
           <col class="w-[12%]" />
@@ -578,12 +578,12 @@ async function handleBankFile(event) {
                 type="button"
                 class="font-semibold"
                 @click="sortBy('code')">
-                Cod
+                Code
                 <span aria-hidden="true">{{ sortIndicator("code") }}</span>
               </button>
             </th>
             <th>#</th>
-            <th>OMSCHRIJVING</th>
+            <th>Omschrijving</th>
             <th :aria-sort="ariaSort('counterparty')">
               <button
                 type="button"
@@ -595,7 +595,7 @@ async function handleBankFile(event) {
                 </span>
               </button>
             </th>
-            <th>Naam</th>
+            <th>Relatie</th>
             <th class="text-right">DEBET</th>
             <th class="text-right">CREDIT</th>
             <th class="text-right">LOPEND</th>

@@ -235,6 +235,50 @@ test("berekent omzet, maanduitgaven, open facturen en btw uit boekingen", async 
   );
 });
 
+test("verrekent het BTWX-restant van afgesloten kwartalen eenmalig in het volgende kwartaal", async () => {
+  const { calculateOverviewData, createVatQuarterClosingJournal } = await helper;
+  const ledgerAccounts = [
+    { code: "KST", category: "W&V", normalSide: "debit" },
+    ...["BTWX", "BTWV", "X", "VSCH"].map((code) => ({ code, category: "BALANS", normalSide: "credit" })),
+  ];
+  const cost = (date, vatRate) => ({
+    date,
+    number: date,
+    lines: [
+      { account: "KST", debit: 100, credit: 0, vatRate, vatAmount: vatRate ? -21 : null },
+      { account: "BTWX", debit: vatRate ? 21 : 1.92, credit: 0 },
+    ],
+  });
+  const ledgerEntries = [
+    { date: "2026-03-31", number: "BTW-Q1-2026", lines: [] },
+    cost("2026-02-01", 0),
+    cost("2026-08-01", 21),
+  ];
+  const report = (quarter) => calculateOverviewData({
+    ledgerAccounts,
+    ledgerEntries,
+    invoices: [],
+    bankTransactions: [],
+    vatPeriod: { year: 2026, quarter },
+    now: new Date(2027, 0, 2),
+  }).vatReport;
+
+  const open = report(3);
+  assert.deepEqual(
+    [open.carryOver, open.recoverableVat, open.netVatRounded, open.reconciliationDifference],
+    [-1.92, 22.92, -23, 0],
+  );
+  const closing = createVatQuarterClosingJournal(open);
+  ledgerEntries.push(closing);
+
+  const closed = report(3);
+  assert.deepEqual(
+    [closed.carryOver, closed.recoverableVat, closed.reconciliationDifference],
+    [-1.92, 22.92, 0],
+  );
+  assert.equal(report(4).carryOver, 0);
+});
+
 test("berekent btw-reservering uit BTWX en negeert de kwartaalrekening BTWV", async () => {
   const { calculateOverviewData } = await helper;
   const data = calculateOverviewData({

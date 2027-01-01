@@ -310,6 +310,24 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     const populatedPreview = await request("/boekjaren/2026/afsluitvoorbeeld?resultaatrekening_id=6", "GET");
     assert.equal(populatedPreview.status, 200);
     assert.equal(populatedPreview.body.profit, "80.00");
+    const finalize = { resultAccountId: 6, privateAccountId: 7 };
+    assert.equal((await request("/boekjaren/2026/definitief", "POST", { ...finalize, privateAccountId: 6 })).status, 400);
+    const finalized = await request("/boekjaren/2026/definitief", "POST", finalize);
+    assert.equal(finalized.status, 201, JSON.stringify(finalized.body));
+    assert.equal((await request("/boekjaren/2026/definitief", "POST", finalize)).status, 409);
+    const finalizedPreview = await request("/boekjaren/2026/afsluitvoorbeeld?resultaatrekening_id=6", "GET");
+    assert.equal(finalizedPreview.body.finalized, true);
+    assert.equal(finalizedPreview.body.profit, "80.00");
+    const openingOf = async (accountId) => Number((await connection.query(
+      "SELECT bedrag FROM grootboekrekening_beginstanden WHERE boekjaar = 2027 AND grootboekrekening_id = ?",
+      [accountId],
+    ))[0][0].bedrag);
+    assert.equal(await openingOf(7), 0);
+    const [[closingEntry]] = await connection.query("SELECT id FROM journaalposten WHERE boeknummer = 'JAAR-2026'");
+    assert.equal((await request(`/journaalposten/${closingEntry.id}`, "DELETE")).status, 409);
+    assert.equal((await request("/boekjaren/2026/definitief", "DELETE")).status, 204);
+    assert.equal((await request("/boekjaren/2026/definitief", "DELETE")).status, 404);
+    assert.notEqual(await openingOf(7), 0);
     assert.equal(populatedPreview.body.externalOpenings.length, 2);
     assert.equal(
       populatedPreview.body.externalOpenings.find((opening) =>
@@ -468,6 +486,60 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
       [settlementPurchaseInvoice.insertId],
     );
     assert.equal(fullyPaidPurchase.betaaldatum, "2026-04-06");
+
+    const supplierDocument = {
+      leverancier_id: 2, factuurdatum: "2026-04-07", vervaldatum: "2026-04-07",
+      crediteurenrekening_id: 4, voorbelasting_rekening_id: 2,
+    };
+    const documentLine = (amount) => ({
+      omschrijving: "Retour", grootboekrekening_id: 5, netto_bedrag: amount, btw_percentage: 21,
+    });
+    assert.equal((await request("/inkoopfacturen", "POST", {
+      ...supplierDocument, factuurnummer: "CN-MIXED", regels: [documentLine(-10), documentLine(20)],
+    })).status, 400);
+    const creditNote = await request("/inkoopfacturen", "POST", {
+      ...supplierDocument, factuurnummer: "CN-1", regels: [documentLine(-10)],
+    });
+    assert.equal(creditNote.status, 201);
+    assert.equal(creditNote.body.totaal, -12.1);
+    assert.deepEqual(
+      creditNote.body.journaalpost.lines.map((line) => [line.account, line.debit, line.credit]),
+      [["KOST", 0, 10], ["BTWX", 0, 2.1], ["CRED", 12.1, 0]],
+    );
+    const debitInvoice = await request("/inkoopfacturen", "POST", {
+      ...supplierDocument, factuurnummer: "CN-INVOICE", regels: [documentLine(5)],
+    });
+    const creditNoteUrl = `/inkoopfacturen/${creditNote.body.id}/afboekingen`;
+    const debitInvoiceUrl = `/inkoopfacturen/${debitInvoice.body.id}/afboekingen`;
+    const offsetLine = (await request(debitInvoiceUrl, "GET")).body.journaalregels.find(
+      (line) => Number(line.journaalpost_id) === creditNote.body.journaalpost_id,
+    );
+    const offset = {
+      journaalpost_id: offsetLine.journaalpost_id, journaalregel_nummer: offsetLine.regelnummer,
+    };
+    assert.equal((await request(debitInvoiceUrl, "POST", { ...offset, bedrag: 6.05 })).status, 201);
+    assert.equal((await request(creditNoteUrl, "GET")).body.openstaand, 6.05);
+
+    const [refund] = await connection.query(
+      "INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving) VALUES ('2026-04-08', 'REFUND-CN', 'Terugbetaling')",
+    );
+    await connection.query(
+      `INSERT INTO journaalregels
+       (journaalpost_id, regelnummer, grootboekrekening_id, externe_id,
+        omschrijving, debet_bedrag, credit_bedrag)
+       VALUES (?, 1, 7, NULL, 'Kas', 6.05, 0), (?, 2, 4, 2, 'Crediteur', 0, 6.05)`,
+      [refund.insertId, refund.insertId],
+    );
+    const refunded = await request(creditNoteUrl, "POST", {
+      journaalpost_id: refund.insertId, journaalregel_nummer: 2, bedrag: 6.05,
+    });
+    assert.equal(refunded.status, 201);
+    assert.equal(refunded.body.betaaldatum, "2026-04-08");
+    const settledNote = await request(creditNoteUrl, "GET");
+    assert.equal(settledNote.body.openstaand, 0);
+    assert.equal((await request(
+      `${creditNoteUrl}/${settledNote.body.afboekingen[0].id}`, "DELETE",
+    )).body.betaaldatum, null);
     const allocationInvoices = [];
     for (const [number, amount, status] of [["GROUP-A", 356.25, "open"], ["GROUP-B", 285, "sent"]]) {
       const [posting] = await connection.query(
@@ -846,6 +918,17 @@ test("facturen en bankregels blijven gekoppeld aan hun journaalposten", {
     );
     assert.equal(legacyJournalUpdate.status, 200);
     assert.equal(legacyJournalUpdate.body.boekcode, "D17");
+    const renumbered = await request(
+      `/journaalposten/${createdJournalEntry.body.id}`,
+      "PATCH",
+      { ...journalEntry, regelnummer: 7 },
+    );
+    assert.equal(renumbered.body.regelnummer, 7);
+    assert.equal((await request(
+      `/journaalposten/${createdJournalEntry.body.id}`,
+      "PATCH",
+      { ...journalEntry, regelnummer: 0 },
+    )).status, 400);
     assert.equal((await request(
       `/journaalposten/${createdJournalEntry.body.id}`,
       "DELETE",

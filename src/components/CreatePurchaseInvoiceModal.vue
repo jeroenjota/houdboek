@@ -72,7 +72,12 @@ const totals = computed(() => {
   });
   const net = amounts.reduce((sum, line) => sum + line.net, 0);
   const vat = amounts.reduce((sum, line) => sum + line.vat, 0);
-  return { net: net / 100, vat: vat / 100, gross: (net + vat) / 100 };
+  const sign = form.value.creditNote ? -1 : 1;
+  return {
+    net: (sign * net) / 100,
+    vat: (sign * vat) / 100,
+    gross: (sign * (net + vat)) / 100,
+  };
 });
 
 watch(() => props.open, async (open) => {
@@ -88,9 +93,8 @@ watch(() => props.open, async (open) => {
   due.setDate(due.getDate() + 14);
   const dateInFiscalYear = isInFiscalYear(localDate(today), accountRoleSettings.value.fiscalYear);
   form.value = {
+    creditNote: false,
     number: "",
-    bookCode: "",
-    supplierId: "",
     date: dateInFiscalYear ? localDate(today) : "",
     dueDate: dateInFiscalYear ? localDate(due) : "",
     lines: [newLine()],
@@ -105,7 +109,9 @@ watch(() => props.open, async (open) => {
     try {
       const invoice = await getPurchaseInvoice(props.invoice.id);
       if (version !== loadVersion) return;
+      const creditNote = Number(invoice.totaal) < 0;
       form.value = {
+        creditNote,
         number: invoice.factuurnummer,
         bookCode: invoice.boekcode ?? "",
         supplierId: invoice.leverancier_id,
@@ -114,7 +120,7 @@ watch(() => props.open, async (open) => {
         lines: invoice.regels.map((line) => ({
           description: line.omschrijving,
           accountId: String(line.grootboekrekening_id),
-          amount: String(line.netto_bedrag),
+          amount: String(creditNote ? -Number(line.netto_bedrag) : line.netto_bedrag),
           vatRate: String(line.btw_percentage),
         })),
       };
@@ -156,7 +162,7 @@ async function save() {
       regels: form.value.lines.map((line) => ({
         omschrijving: line.description.trim(),
         grootboekrekening_id: Number(line.accountId),
-        netto_bedrag: line.amount,
+        netto_bedrag: form.value.creditNote ? -Number(line.amount) : line.amount,
         btw_percentage: Number(line.vatRate),
       })),
     }, props.invoice?.id ?? null);
@@ -173,12 +179,16 @@ async function save() {
   <div v-if="open" class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4" @click.self="!saving && emit('close')">
     <section class="modal-card bg-(--color-backdrop) max-h-[calc(100dvh-2rem)] w-full max-w-4xl overflow-y-auto rounded-2xl p-6 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="purchase-title">
       <div class="mb-5 flex items-center justify-between">
-        <h2 id="purchase-title" class="text-lg font-semibold">{{ invoice ? "Inkoopfactuur aanpassen" : "Inkoopfactuur invoeren" }}</h2>
+        <h2 id="purchase-title" class="text-lg font-semibold">{{ form.creditNote ? "Creditnota leverancier" : "Inkoopfactuur" }} {{ invoice ? "aanpassen" : "invoeren" }}</h2>
         <button type="button" aria-label="Sluiten" :disabled="saving" @click="emit('close')"><X :size="17" /></button>
       </div>
       <p v-if="loading" class="text-sm">Inkoopfactuur laden...</p>
       <p v-else-if="loadFailed" class="rounded-lg bg-[#fbf1e9] px-3 py-2 text-xs text-[#a46e48]">{{ error }}</p>
       <form v-else class="space-y-4" @submit.prevent="save">
+        <label class="flex items-center gap-2 text-sm">
+          <input v-model="form.creditNote" type="checkbox" :disabled="!!invoice" />
+          Dit is een creditnota (vul de bedragen positief in)
+        </label>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label class="form-label">Leverancier
             <select v-model="form.supplierId" class="form-input" :disabled="!!invoice" required>
@@ -186,7 +196,7 @@ async function save() {
               <option v-for="party in suppliers" :key="party.id" :value="party.id">{{ party.naam }}</option>
             </select>
           </label>
-          <label class="form-label">Factuurnummer leverancier
+          <label class="form-label">{{ form.creditNote ? "Nummer creditnota" : "Factuurnummer leverancier" }}
             <input v-model.trim="form.number" class="form-input" maxlength="100" :readonly="!!invoice" required />
           </label>
           <label class="form-label">Boekcode

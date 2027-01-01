@@ -181,6 +181,7 @@ export function calculateOverviewData({
     const isSalesInvoice = entry.entryMode === "invoice" || entry.salesInvoiceForVat === true;
     const entryYear = Number(date.slice(0, 4));
     const entryMonth = Number(date.slice(5, 7)) - 1;
+    const isYearClosing = /^JAAR-\d{4}$/.test(entry.number ?? "");
     const inQuarter =
       entryYear === quarterStart.getFullYear() &&
       entryMonth >= quarterStart.getMonth() &&
@@ -190,7 +191,7 @@ export function calculateOverviewData({
       const debitCents = toCents(line.debit);
       const creditCents = toCents(line.credit);
       const account = accountsByCode.get(line.account);
-      if (account?.category === "W&V" && entryYear === year) {
+      if (account?.category === "W&V" && entryYear === year && !isYearClosing) {
         const balanceCents =
           account.normalSide === "credit"
             ? creditCents - debitCents
@@ -237,6 +238,17 @@ export function calculateOverviewData({
     }
   }
 
+  // Restant op BTWX uit afgesloten (al aangegeven) kwartalen wordt in een later kwartaal verrekend.
+  const carryOverCents = vatCarryOverCents({
+    ledgerEntries,
+    vatCodes,
+    closingBookNumber: vatClosingBookNumber,
+    reportIndex: reportYear * 4 + quarter,
+    quarterMovementCents: quarterVatCents,
+  });
+  if (carryOverCents < 0) recoverableVatCents -= carryOverCents;
+  else salesHighVatCents += carryOverCents;
+
   const netVatCents =
     salesHighVatCents + salesLowVatCents - recoverableVatCents;
   const salesHighBaseRoundedCents =
@@ -258,9 +270,9 @@ export function calculateOverviewData({
     salesLowBaseRoundedCents - salesLowBaseCents;
   const totalVatRoundingCents = netVatRoundedCents - netVatCents;
   const reconciliationDifferenceCents =
-    quarterVatCents - closingVatMovementCents - netVatCents;
+    quarterVatCents - closingVatMovementCents + carryOverCents - netVatCents;
   const vatSettlementDifferenceCents =
-    quarterVatCents - closingVatMovementCents - netVatRoundedCents;
+    quarterVatCents - closingVatMovementCents + carryOverCents - netVatRoundedCents;
   const missingVatClosingAccounts = ["BTWX", "BTWV", "X", "VSCH"].filter(
     (code) => !accountsByCode.has(code),
   );
@@ -296,7 +308,9 @@ export function calculateOverviewData({
     netVat: netVatCents / 100,
     netVatRounded: netVatRoundedCents / 100,
     netVatRoundedCents,
-    ledgerVat: (quarterVatCents - closingVatMovementCents) / 100,
+    ledgerVat: (quarterVatCents - closingVatMovementCents + carryOverCents) / 100,
+    carryOverCents,
+    carryOver: carryOverCents / 100,
     reconciliationDifference:
       reconciliationDifferenceCents / 100,
     reconciliationDifferenceCents,
@@ -366,6 +380,40 @@ export function calculateOverviewData({
   };
 }
 
+const CARRY_OVER_MARKER = " (incl. correctie eerdere kwartalen)";
+
+function vatCarryOverCents({
+  ledgerEntries,
+  vatCodes,
+  closingBookNumber,
+  reportIndex,
+  quarterMovementCents,
+}) {
+  const closedQuarters = new Map();
+  for (const entry of ledgerEntries) {
+    const match = /^BTW-Q([1-4])-(\d{4})$/.exec(entry.number ?? "");
+    if (match) closedQuarters.set(Number(match[2]) * 4 + Number(match[1]) - 1, entry);
+  }
+  const closing = closedQuarters.get(reportIndex);
+  if (closing?.number === closingBookNumber) {
+    const included = closing.lines?.some((line) =>
+      line.description?.endsWith(CARRY_OVER_MARKER));
+    return included ? -quarterMovementCents : 0;
+  }
+  if (![...closedQuarters.keys()].some((index) => index < reportIndex)) return 0;
+
+  let carryOver = 0;
+  for (const entry of ledgerEntries) {
+    const date = dateKey(entry.date);
+    const index = Number(date.slice(0, 4)) * 4 + Math.floor((Number(date.slice(5, 7)) - 1) / 3);
+    if (!closedQuarters.has(index)) continue;
+    for (const line of entry.lines ?? []) {
+      if (vatCodes.has(line.account)) carryOver += toCents(line.credit) - toCents(line.debit);
+    }
+  }
+  return carryOver;
+}
+
 function addSignedTransfer(lines, debitAccount, creditAccount, amountCents, description) {
   if (!amountCents) return;
   const positive = amountCents > 0;
@@ -419,6 +467,10 @@ export function createVatQuarterClosingJournal(report) {
   );
   if (lines.length < 2) {
     throw new Error("Er zijn geen btw-bedragen om af te sluiten.");
+  }
+
+  if (report.carryOverCents) {
+    for (const line of lines) line.description += CARRY_OVER_MARKER;
   }
 
   return {

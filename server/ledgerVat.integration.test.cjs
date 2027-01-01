@@ -52,6 +52,11 @@ test("standaard btw op grootboekrekeningen wordt gevalideerd en opgeslagen", {
       await connection.query(statement);
     }
     await connection.query(fs.readFileSync(path.join(root, "server/migrations/020_grootboek_standaard_btw.sql"), "utf8"));
+    for (const statement of fs.readFileSync(
+      path.join(root, "server/migrations/030_btw_aangiften.sql"), "utf8",
+    ).split(/;\s*(?:\r?\n|$)/).map((part) => part.trim()).filter(Boolean)) {
+      await connection.query(statement);
+    }
     await connection.query("INSERT INTO rubrieken (id, nummer, Omschrijving) VALUES (4, 4, 'Kosten')");
 
     const probe = net.createServer();
@@ -73,8 +78,23 @@ test("standaard btw op grootboekrekeningen wordt gevalideerd en opgeslagen", {
         headers: { "content-type": "application/json" },
         ...(data === undefined ? {} : { body: JSON.stringify(data) }),
       });
-      return { status: response.status, body: await response.json() };
+      return {
+        status: response.status,
+        body: response.status === 204 ? null : await response.json(),
+      };
     }
+    for (const [number, date] of [["BTW-Q1-2026", "2026-03-31"], ["BTW-Q2-2026", "2026-06-30"]]) {
+      await connection.query(
+        "INSERT INTO journaalposten (boekdatum, boeknummer, omschrijving) VALUES (?, ?, 'Btw-afsluiting')",
+        [date, number],
+      );
+    }
+    const reopen = async (number) => (await request(`/btw-afsluitingen/${number}`, "DELETE")).status;
+    assert.equal(await reopen("BTW-Q1-2026"), 409);
+    assert.equal(await reopen("BTW-Q2-2026"), 204);
+    assert.equal((await request("/btw-aangiften", "POST", { boeknummer: "BTW-Q1-2026" })).status, 204);
+    assert.equal(await reopen("BTW-Q1-2026"), 409);
+    assert.deepEqual((await request("/btw-aangiften")).body.ingediend, ["BTW-Q1-2026"]);
     const account = {
       rekeningcode: "TEST", naam: "Testkosten", categorie: "W&V", normale_zijde: "debit",
       externe_verplicht: false, beginstand: 0, reknr: "4999",

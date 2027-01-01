@@ -16,7 +16,38 @@ const {
   carryForwardOpeningBalances,
   updateCompanyDetails,
   previewFiscalYearClosing,
+  finalizeFiscalYear,
+  reopenFiscalYear,
+  ledgerEntries,
 } = inject("bookkeeping");
+
+const yearFinalized = computed(() =>
+  ledgerEntries.value.some(
+    (entry) => entry.number === `JAAR-${accountRoleSettings.value.fiscalYear}`,
+  ),
+);
+const finalizing = ref(false);
+const finalizeError = ref("");
+
+async function toggleFinalized() {
+  finalizing.value = true;
+  finalizeError.value = "";
+  try {
+    const year = accountRoleSettings.value.fiscalYear;
+    if (yearFinalized.value) await reopenFiscalYear(year);
+    else {
+      await finalizeFiscalYear(
+        year,
+        closingResultAccountId.value,
+        closingPrivateAccountId.value,
+      );
+    }
+  } catch (error) {
+    finalizeError.value = error.message;
+  } finally {
+    finalizing.value = false;
+  }
+}
 
 const form = ref({ ...companyDetails.value });
 const accountRoleForm = ref({
@@ -599,11 +630,12 @@ async function saveAccountRoleSettings() {
         <section
           class="text-(--color-surface) bg-(--color-secondary) border-(--color-border) rounded-xl border p-3">
           <h2 class="text-(--color-primary) text-base font-semibold">
-            Jaarafsluiting: proefberekening
+            Jaarafsluiting
           </h2>
           <p class="mt-2 text-xs">
-            Bereken een momentopname voor {{ accountRoleSettings.fiscalYear }}.
-            Kies de rekeningen voor eigen vermogen en privéboekingen.
+            Maak eerst een proefbalans voor {{ accountRoleSettings.fiscalYear }}.
+            Bij definitief maken worden resultaat en privésaldo per 31-12 naar
+            de vermogensrekening geboekt.
           </p>
           <!-- <p class="mt-3 rounded-lg bg-[#fbf1e9] p-3 text-xs text-[#a46e48]">
             Het resultaat wordt in de voorgestelde beginbalans verwerkt op de
@@ -657,6 +689,34 @@ async function saveAccountRoleSettings() {
               closingPreviewLoading ? "Berekenen..." : "Proefbalans maken"
             }}
           </button>
+          <button
+            type="button"
+            class="primary-button hover:bg-(--color-hover) text-(--color-surface) border-(--color-border) ml-2 mt-2 h-10 rounded-lg border px-4 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+            :disabled="
+              finalizing ||
+              (!yearFinalized &&
+                (!closingResultAccount ||
+                  !closingPrivateAccount ||
+                  closingAccountsMatch ||
+                  !accountRoleSettings.openingBalancesAvailable))
+            "
+            @click="toggleFinalized">
+            {{
+              yearFinalized
+                ? "Definitief ongedaan maken"
+                : "Jaarverslag definitief maken"
+            }}
+          </button>
+          <p v-if="yearFinalized" class="mt-2 text-xs">
+            Boekjaar {{ accountRoleSettings.fiscalYear }} is definitief. Wil je
+            nog iets wijzigen, maak dit dan eerst ongedaan.
+          </p>
+          <p
+            v-if="finalizeError"
+            role="alert"
+            class="mt-3 rounded-lg bg-[#fbf1e9] p-3 text-xs text-[#a46e48]">
+            Niet gelukt: {{ finalizeError }}
+          </p>
           <p
             v-if="!accountRoleSettings.openingBalancesAvailable"
             class="mt-2 text-xs">

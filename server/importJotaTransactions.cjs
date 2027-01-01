@@ -1037,6 +1037,8 @@ async function main() {
     decimalNumbers: true,
     dateStrings: ["DATE"],
   });
+  const { guardVatPeriods } = await import("./vatPeriodLock.js");
+  guardVatPeriods(connection);
 
   try {
     if (apply && !bookBanks) {

@@ -121,7 +121,14 @@ async function removeSettlement(settlement) {
 <template>
   <section class="bg-(--color-background) border-(--color-border) space-y-3 rounded-lg border p-3">
     <div>
-      <h3 class="text-sm font-semibold">Factuur afboeken tegen journaalpost</h3>
+      <h3 class="text-sm font-semibold">{{ data?.creditnota ? "Terugbetaling van creditnota koppelen" : "Factuur afboeken tegen journaalpost" }}</h3>
+      <p v-if="data?.creditnota" class="mt-1 text-xs text-slate-100">
+        Verrekenen met een factuur: open die factuur en boek hem af tegen deze creditnota.
+        Terugbetaling ontvangen: boek de ontvangst op de crediteurenrekening van deze leverancier en koppel die hier.
+      </p>
+      <p v-for="offset in data?.verrekeningen" :key="offset.factuurnummer" class="mt-1 text-xs text-slate-100">
+        Verrekend met factuur {{ offset.factuurnummer }}: {{ money(offset.bedrag) }}
+      </p>
       <p v-if="data" class="mt-1 text-xs text-slate-100">
         Totaal {{ money(data.totaal) }} · Afgeboekt {{ money(data.afgeboekt) }} ·
         Openstaand <strong>{{ money(data.openstaand) }}</strong>

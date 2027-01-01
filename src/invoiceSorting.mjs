@@ -3,7 +3,8 @@ import { invoiceDisplayStatus } from "./invoiceStatus.mjs";
 export const purchaseInvoiceStatus = (invoice) =>
   invoiceDisplayStatus(
     invoice.betaaldatum ? "paid" : "open",
-    invoice.vervaldatum?.slice(0, 10),
+    // Een creditnota heeft geen betaaltermijn en is dus nooit te laat.
+    Number(invoice.totaal) < 0 ? undefined : invoice.vervaldatum?.slice(0, 10),
   );
 
 const invoiceFields = {
